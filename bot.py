@@ -11,6 +11,7 @@ import libsql_client
 from telegram import (
     Update,
     ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
 )
@@ -26,7 +27,7 @@ from telegram.ext import (
 )
 
 # ---------------------------------------------------------
-# ۱. تنظیمات لاگ‌گیری آنی (بدون بافر و بدون نمایش توکن)
+# ۱. تنظیمات لاگ‌گیری آنی
 # ---------------------------------------------------------
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -229,7 +230,7 @@ async def track_step(user_id: int, step_name: str, role: str = "مراجع", sta
         logger.error(f"Error tracking user step: {e}")
 
 # ---------------------------------------------------------
-# ۴. تعریف مراحل گفتگو، لیست‌های استاندارد و کیبوردها
+# ۴. تعریف مراحل گفتگو، لیست‌های استاندارد و کیبوردهای چندگزینه‌ای
 # ---------------------------------------------------------
 (
     EXP_THERAPIST_NAME,
@@ -299,6 +300,24 @@ ALLOWED_APPROACHES = [
     "روانکاوی و تحلیلی",
     "مطمئن نیستم / نمی‌دانم",
 ]
+
+def build_multiselect_keyboard(items: list[str], selected_indices: set[int], prefix: str) -> InlineKeyboardMarkup:
+    """ساخت کیبورد شیشه‌ای چندگزینه‌ای با تیک (⬜ / ✅) و دکمه تایید نهایی"""
+    buttons = []
+    row = []
+    for idx, label in enumerate(items):
+        mark = "✅" if idx in selected_indices else "⬜"
+        row.append(InlineKeyboardButton(f"{mark} {label}", callback_data=f"{prefix}_tog_{idx}"))
+        if len(row) == 2:
+            buttons.append(row)
+            row = []
+    if row:
+        buttons.append(row)
+
+    count = len(selected_indices)
+    done_text = f"✅ تایید و ادامه ({count} مورد انتخاب شده)" if count > 0 else "✅ تایید و ادامه (حداقل یک مورد انتخاب کنید)"
+    buttons.append([InlineKeyboardButton(done_text, callback_data=f"{prefix}_done")])
+    return InlineKeyboardMarkup(buttons)
 
 START_ROLE_KEYBOARD = ReplyKeyboardMarkup(
     [
@@ -412,7 +431,7 @@ async def build_clinics_keyboard(include_add_new: bool = True) -> ReplyKeyboardM
     return ReplyKeyboardMarkup(buttons, resize_keyboard=True)
 
 # ---------------------------------------------------------
-# ۵. شروع گفتگو، تفکیک نقش مراجع / درمانگر و راهنمای آموزشی (با HTML)
+# ۵. شروع گفتگو، تفکیک نقش مراجع / درمانگر و راهنمای آموزشی (HTML)
 # ---------------------------------------------------------
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.clear()
@@ -451,7 +470,7 @@ async def enter_therapist_mode(update: Update, context: ContextTypes.DEFAULT_TYP
     msg = (
         "🩺 <b>بخش همکاران و درمانگران مشهد</b>\n\n"
         "همکار گرامی، خوش آمدید.\n"
-        "با ثبت مشخصات حرفه‌ای، شماره نظام روانشناسی، رویکرد و اطلاعات کلینیک خود، به مراجعان کمک می‌کنید انتخاب آگاهانه‌تری داشته باشند.\n\n"
+        "با ثبت مشخصات حرفه‌ای، شماره نظام روانشناسی، رویکردها و حوزه‌های تخصصی خود، به مراجعان کمک می‌کنید انتخاب آگاهانه‌تری داشته باشند.\n\n"
         f"💬 پشتیبانی همکاران: {SUPPORT_ID}\n\n"
         "👇 برای ثبت اطلاعات روی دکمه زیر بزنید:"
     )
@@ -537,7 +556,7 @@ async def handle_guide_topic(update: Update, context: ContextTypes.DEFAULT_TYPE)
 درمانگران مشهد با شماره نظام روانشناسی و اطلاعات کلینیک در سامانه ثبت می‌شوند تا اطلاعات تماس و آدرس دقیق در دسترس شما باشد.
 
 🔍 <b>جستجوی خلوت و هوشمند:</b>
-در نتایج جستجو ابتدا خلاصه تجربه نمایش داده می‌شود و با زدن دکمه جزئیات می‌توانید آدرس، تلفن، رویکرد و حوزه درمان را ببینید.
+در نتایج جستجو ابتدا خلاصه تجربه نمایش داده می‌شود و با زدن دکمه جزئیات می‌توانید آدرس، تلفن، رویکردها و حوزه‌های درمان را ببینید.
 
 📞 <b>ارتباط مستقیم با پشتیبانی:</b> {SUPPORT_ID}"""
     else:
@@ -551,7 +570,7 @@ async def handle_guide_topic(update: Update, context: ContextTypes.DEFAULT_TYPE)
     return GUIDE_MENU
 
 # ---------------------------------------------------------
-# ۶. فرآیند ثبت تجربه توسط مراجع (متنی یا صوتی + راهنمای گام‌به‌گام)
+# ۶. فرآیند ثبت تجربه توسط مراجع (با انتخاب چندگزینه‌ای حوزه و رویکرد)
 # ---------------------------------------------------------
 async def start_exp_submit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.clear()
@@ -734,53 +753,86 @@ async def exp_get_neighborhood(update: Update, context: ContextTypes.DEFAULT_TYP
         return EXP_NEIGHBORHOOD
 
     context.user_data["neighborhood"] = text
+    context.user_data["exp_domains_sel"] = set()
     await track_step(update.effective_user.id, "مراجع: ۴. انتخاب حوزه درمان", role="مراجع")
+
     await update.message.reply_text(
-        "📍 <b>گام ۴ از ۷ — حوزه جلسات</b>\n\n"
-        "🎯 جلسات شما بیشتر در چه حوزه‌ای بوده است؟\n"
+        "📍 <b>گام ۴ از ۷ — حوزه جلسات (امکان انتخاب چند گزینه)</b>\n\n"
+        "🎯 جلسات شما در چه حوزه‌هایی بوده است؟ می‌توانید <b>یک یا چند گزینه</b> را تیک بزنید و سپس دکمه «✅ تایید و ادامه» را بزنید:\n"
         "<i>(توجه: تشخیص دقیق مسئله نیازمند ارزیابی تخصصی در اتاق درمان است؛ اینجا فقط موضوع کلی جلسات را انتخاب کنید)</i>",
         parse_mode=ParseMode.HTML,
-        reply_markup=DOMAIN_KEYBOARD,
+        reply_markup=build_multiselect_keyboard(ALLOWED_DOMAINS, set(), "expdom"),
     )
     return EXP_DOMAIN
 
-async def exp_get_domain(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    text = update.message.text.strip()
-    if "بازگشت به منوی اصلی" in text:
-        return await start(update, context)
-    if text not in ALLOWED_DOMAINS:
-        await update.message.reply_text(
-            f"⚠️ لطفاً حوزه درمان را از دکمه‌های زیر انتخاب کنید:{SUPPORT_HINT}",
-            parse_mode=ParseMode.HTML,
-            reply_markup=DOMAIN_KEYBOARD,
+async def exp_domain_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    sel: set = context.user_data.setdefault("exp_domains_sel", set())
+
+    if query.data.startswith("expdom_tog_"):
+        idx = int(query.data.split("_")[2])
+        if idx in sel:
+            sel.remove(idx)
+        else:
+            sel.add(idx)
+        await query.answer()
+        await query.edit_message_reply_markup(
+            reply_markup=build_multiselect_keyboard(ALLOWED_DOMAINS, sel, "expdom")
         )
         return EXP_DOMAIN
 
-    context.user_data["therapy_domain"] = text
+    if not sel:
+        await query.answer("⚠️ لطفاً حداقل یک حوزه را انتخاب کنید.", show_alert=True)
+        return EXP_DOMAIN
+
+    await query.answer()
+    chosen_domains = "، ".join(ALLOWED_DOMAINS[i] for i in sorted(sel))
+    context.user_data["therapy_domain"] = chosen_domains
+    context.user_data["exp_approaches_sel"] = set()
     await track_step(update.effective_user.id, "مراجع: ۵. انتخاب رویکرد", role="مراجع")
-    await update.message.reply_text(
-        "📍 <b>گام ۵ از ۷ — رویکرد درمانی</b>\n\n"
-        "🧠 اگر رویکرد درمانگر را می‌دانید انتخاب کنید (در غیر این صورت دکمه <b>«مطمئن نیستم / نمی‌دانم»</b> را بزنید):",
+
+    await query.edit_message_text(
+        f"✅ <b>حوزه‌های انتخاب‌شده:</b> {esc(chosen_domains)}",
         parse_mode=ParseMode.HTML,
-        reply_markup=APPROACH_KEYBOARD,
+    )
+    await query.message.reply_text(
+        "📍 <b>گام ۵ از ۷ — رویکرد درمانی (امکان انتخاب چند گزینه)</b>\n\n"
+        "🧠 اگر رویکرد یا رویکردهای درمانگر را می‌دانید انتخاب کنید (می‌توانید چند گزینه را تیک بزنید یا گزینه «مطمئن نیستم / نمی‌دانم» را بزنید):",
+        parse_mode=ParseMode.HTML,
+        reply_markup=build_multiselect_keyboard(ALLOWED_APPROACHES, set(), "expapp"),
     )
     return EXP_APPROACH
 
-async def exp_get_approach(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    text = update.message.text.strip()
-    if "بازگشت به منوی اصلی" in text:
-        return await start(update, context)
-    if text not in ALLOWED_APPROACHES:
-        await update.message.reply_text(
-            f"⚠️ لطفاً یکی از گزینه‌های زیر را انتخاب کنید:{SUPPORT_HINT}",
-            parse_mode=ParseMode.HTML,
-            reply_markup=APPROACH_KEYBOARD,
+async def exp_approach_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    sel: set = context.user_data.setdefault("exp_approaches_sel", set())
+
+    if query.data.startswith("expapp_tog_"):
+        idx = int(query.data.split("_")[2])
+        if idx in sel:
+            sel.remove(idx)
+        else:
+            sel.add(idx)
+        await query.answer()
+        await query.edit_message_reply_markup(
+            reply_markup=build_multiselect_keyboard(ALLOWED_APPROACHES, sel, "expapp")
         )
         return EXP_APPROACH
 
-    context.user_data["approach"] = text
+    if not sel:
+        await query.answer("⚠️ لطفاً حداقل یک گزینه را انتخاب کنید.", show_alert=True)
+        return EXP_APPROACH
+
+    await query.answer()
+    chosen_approaches = "، ".join(ALLOWED_APPROACHES[i] for i in sorted(sel))
+    context.user_data["approach"] = chosen_approaches
     await track_step(update.effective_user.id, "مراجع: ۶. ارسال متن یا ویس تجربه", role="مراجع")
-    await update.message.reply_text(
+
+    await query.edit_message_text(
+        f"✅ <b>رویکردهای انتخاب‌شده:</b> {esc(chosen_approaches)}",
+        parse_mode=ParseMode.HTML,
+    )
+    await query.message.reply_text(
         "📍 <b>گام ۶ از ۷ — شرح تجربه شما (متنی یا صوتی)</b>\n\n"
         "📝 تجربه مثبت و سازنده خود را از جلسات بنویسید <b>یا یک پیام صوتی (Voice) ضبط و ارسال کنید</b>.\n"
         "🔒 هویت و آیدی شما کاملاً ناشناس می‌ماند و در هیچ بخشی نمایش داده نمی‌شود:"
@@ -873,7 +925,8 @@ async def exp_save_content(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 🏥 <b>کلینیک:</b> {esc(clinic_name)} {new_clinic_tag}
 🗺 <b>آدرس:</b> {esc(clinic_address)} | ☎️ <b>تلفن:</b> {esc(clinic_phone)}
 📍 <b>محله:</b> {esc(data.get('neighborhood'))}
-🎯 <b>حوزه:</b> {esc(data.get('therapy_domain'))} | 🧠 <b>رویکرد:</b> {esc(data.get('approach'))}
+🎯 <b>حوزه‌ها:</b> {esc(data.get('therapy_domain'))}
+🧠 <b>رویکردها:</b> {esc(data.get('approach'))}
 📝 <b>شرح تجربه:</b>
 {esc(exp_text)}"""
             kb = InlineKeyboardMarkup([
@@ -887,7 +940,7 @@ async def exp_save_content(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                     await context.bot.send_voice(
                         chat_id=ADMIN_ID,
                         voice=voice_id,
-                        caption=admin_msg,
+                        caption=admin_msg[:1024],
                         parse_mode=ParseMode.HTML,
                         reply_markup=kb,
                     )
@@ -912,7 +965,7 @@ async def exp_save_content(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     return ConversationHandler.END
 
 # ---------------------------------------------------------
-# ۷. فرآیند ثبت‌نام درمانگران مشهد (بخش «من درمانگر هستم»)
+# ۷. فرآیند ثبت‌نام درمانگران مشهد (با انتخاب چندگزینه‌ای حوزه و رویکرد)
 # ---------------------------------------------------------
 async def start_therapist_reg(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.clear()
@@ -1101,52 +1154,86 @@ async def th_get_neighborhood(update: Update, context: ContextTypes.DEFAULT_TYPE
         return TH_NEIGHBORHOOD
 
     context.user_data["neighborhood"] = text
+    context.user_data["th_domains_sel"] = set()
     await track_step(update.effective_user.id, "درمانگر: ۵. حوزه تخصصی", role="درمانگر")
+
     await update.message.reply_text(
-        "🩺 <b>گام ۵ از ۸ — حوزه تخصصی</b>\n\n"
-        "🎯 حوزه اصلی فعالیت درمانی خود را انتخاب کنید:",
+        "🩺 <b>گام ۵ از ۸ — حوزه‌های تخصصی (امکان انتخاب چند گزینه)</b>\n\n"
+        "🎯 حوزه‌های تخصصی فعالیت درمانی خود را انتخاب کنید (می‌توانید چند گزینه را تیک بزنید و سپس دکمه «✅ تایید و ادامه» را بزنید):",
         parse_mode=ParseMode.HTML,
-        reply_markup=DOMAIN_KEYBOARD,
+        reply_markup=build_multiselect_keyboard(ALLOWED_DOMAINS, set(), "thdom"),
     )
     return TH_DOMAIN
 
-async def th_get_domain(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    text = update.message.text.strip()
-    if "بازگشت به منوی اصلی" in text:
-        return await start(update, context)
-    if text not in ALLOWED_DOMAINS:
-        await update.message.reply_text(
-            f"⚠️ لطفاً حوزه تخصصی را از دکمه‌های زیر انتخاب کنید:{SUPPORT_HINT}",
-            parse_mode=ParseMode.HTML,
-            reply_markup=DOMAIN_KEYBOARD,
+async def th_domain_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    sel: set = context.user_data.setdefault("th_domains_sel", set())
+
+    if query.data.startswith("thdom_tog_"):
+        idx = int(query.data.split("_")[2])
+        if idx in sel:
+            sel.remove(idx)
+        else:
+            sel.add(idx)
+        await query.answer()
+        await query.edit_message_reply_markup(
+            reply_markup=build_multiselect_keyboard(ALLOWED_DOMAINS, sel, "thdom")
         )
         return TH_DOMAIN
 
-    context.user_data["therapy_domain"] = text
+    if not sel:
+        await query.answer("⚠️ لطفاً حداقل یک حوزه تخصصی را انتخاب کنید.", show_alert=True)
+        return TH_DOMAIN
+
+    await query.answer()
+    chosen_domains = "، ".join(ALLOWED_DOMAINS[i] for i in sorted(sel))
+    context.user_data["therapy_domain"] = chosen_domains
+    context.user_data["th_approaches_sel"] = set()
     await track_step(update.effective_user.id, "درمانگر: ۶. رویکرد درمانی", role="درمانگر")
-    await update.message.reply_text(
-        "🩺 <b>گام ۶ از ۸ — رویکرد درمانی</b>\n\n"
-        "🧠 رویکرد اصلی شما در اتاق درمان چیست؟",
+
+    await query.edit_message_text(
+        f"✅ <b>حوزه‌های تخصصی انتخاب‌شده:</b> {esc(chosen_domains)}",
         parse_mode=ParseMode.HTML,
-        reply_markup=APPROACH_KEYBOARD,
+    )
+    await query.message.reply_text(
+        "🩺 <b>گام ۶ از ۸ — رویکردهای درمانی (امکان انتخاب چند گزینه)</b>\n\n"
+        "🧠 رویکردهای درمانی خود را انتخاب کنید (می‌توانید چند رویکرد را تیک بزنید و سپس دکمه «✅ تایید و ادامه» را بزنید):",
+        parse_mode=ParseMode.HTML,
+        reply_markup=build_multiselect_keyboard(ALLOWED_APPROACHES[:-1], set(), "thapp"),
     )
     return TH_APPROACH
 
-async def th_get_approach(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    text = update.message.text.strip()
-    if "بازگشت به منوی اصلی" in text:
-        return await start(update, context)
-    if text not in ALLOWED_APPROACHES:
-        await update.message.reply_text(
-            f"⚠️ لطفاً رویکرد را از دکمه‌های زیر انتخاب کنید:{SUPPORT_HINT}",
-            parse_mode=ParseMode.HTML,
-            reply_markup=APPROACH_KEYBOARD,
+async def th_approach_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    sel: set = context.user_data.setdefault("th_approaches_sel", set())
+    therapist_approaches = ALLOWED_APPROACHES[:-1]
+
+    if query.data.startswith("thapp_tog_"):
+        idx = int(query.data.split("_")[2])
+        if idx in sel:
+            sel.remove(idx)
+        else:
+            sel.add(idx)
+        await query.answer()
+        await query.edit_message_reply_markup(
+            reply_markup=build_multiselect_keyboard(therapist_approaches, sel, "thapp")
         )
         return TH_APPROACH
 
-    context.user_data["approach"] = text
+    if not sel:
+        await query.answer("⚠️ لطفاً حداقل یک رویکرد درمانی را انتخاب کنید.", show_alert=True)
+        return TH_APPROACH
+
+    await query.answer()
+    chosen_approaches = "، ".join(therapist_approaches[i] for i in sorted(sel))
+    context.user_data["approach"] = chosen_approaches
     await track_step(update.effective_user.id, "درمانگر: ۷. معرفی کوتاه و سوابق", role="درمانگر")
-    await update.message.reply_text(
+
+    await query.edit_message_text(
+        f"✅ <b>رویکردهای انتخاب‌شده:</b> {esc(chosen_approaches)}",
+        parse_mode=ParseMode.HTML,
+    )
+    await query.message.reply_text(
         "🩺 <b>گام ۷ از ۸ — معرفی کوتاه و سوابق حرفه‌ای</b>\n\n"
         "📝 لطفاً در چند خط کوتاه، تحصیلات، دوره‌های تخصصی و محورهای کاری خود را برای نمایش به مراجعان بنویسید:"
         f"{SUPPORT_HINT}",
@@ -1220,7 +1307,8 @@ async def th_save_profile(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 🏥 <b>کلینیک:</b> {esc(clinic_name)}
 🗺 <b>آدرس:</b> {esc(clinic_address)} | ☎️ <b>تلفن:</b> {esc(clinic_phone)}
 📍 <b>محله:</b> {esc(data.get('neighborhood'))}
-🎯 <b>حوزه:</b> {esc(data.get('therapy_domain'))} | 🧠 <b>رویکرد:</b> {esc(data.get('approach'))}
+🎯 <b>حوزه‌ها:</b> {esc(data.get('therapy_domain'))}
+🧠 <b>رویکردها:</b> {esc(data.get('approach'))}
 📋 <b>معرفی و سوابق:</b>
 {esc(bio_text)}"""
             kb = InlineKeyboardMarkup([
@@ -1427,7 +1515,8 @@ async def handle_detail_callback(update: Update, context: ContextTypes.DEFAULT_T
                     f"🏥 <b>کلینیک:</b> {esc(r[1])} (📍 {esc(r[4])})\n"
                     f"🗺 <b>آدرس:</b> {esc(r[2])}\n"
                     f"☎️ <b>شماره تماس:</b> <code>{esc(r[3])}</code>\n"
-                    f"🎯 <b>حوزه درمان:</b> {esc(r[5])} | 🧠 <b>رویکرد:</b> {esc(r[6])}\n"
+                    f"🎯 <b>حوزه‌ها:</b> {esc(r[5])}\n"
+                    f"🧠 <b>رویکردها:</b> {esc(r[6])}\n"
                     f"💬 <b>تجربه مراجع:</b> {esc(r[7])}"
                 )
             else:
@@ -1451,7 +1540,8 @@ async def handle_detail_callback(update: Update, context: ContextTypes.DEFAULT_T
                     f"🏥 <b>کلینیک:</b> {esc(r[2])} (📍 {esc(r[5])})\n"
                     f"🗺 <b>آدرس:</b> {esc(r[3])}\n"
                     f"☎️ <b>شماره تماس:</b> <code>{esc(r[4])}</code>\n"
-                    f"🎯 <b>حوزه تخصصی:</b> {esc(r[6])} | 🧠 <b>رویکرد:</b> {esc(r[7])}\n"
+                    f"🎯 <b>حوزه‌های تخصصی:</b> {esc(r[6])}\n"
+                    f"🧠 <b>رویکردها:</b> {esc(r[7])}\n"
                     f"📋 <b>معرفی و سوابق:</b> {esc(r[8])}"
                 )
 
@@ -1633,7 +1723,8 @@ async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 🏥 کلینیک: {esc(item[2])}
 🗺 آدرس: {esc(item[3])} | ☎️ تلفن: {esc(item[4])}
 📍 محله: {esc(item[5])}
-🎯 حوزه: {esc(item[6])} | 🧠 رویکرد: {esc(item[7])}
+🎯 حوزه‌ها: {esc(item[6])}
+🧠 رویکردها: {esc(item[7])}
 📝 متن: {esc(item[8])}"""
         kb = InlineKeyboardMarkup([
             [
@@ -1653,7 +1744,8 @@ async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 🏥 کلینیک: {esc(th[3])}
 🗺 آدرس: {esc(th[4])} | ☎️ تلفن: {esc(th[5])}
 📍 محله: {esc(th[6])}
-🎯 حوزه: {esc(th[7])} | 🧠 رویکرد: {esc(th[8])}
+🎯 حوزه‌ها: {esc(th[7])}
+🧠 رویکردها: {esc(th[8])}
 📋 سوابق: {esc(th[9])}"""
         kb = InlineKeyboardMarkup([
             [
@@ -1761,8 +1853,8 @@ async def run_bot_and_server() -> None:
             EXP_NEW_CLINIC_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_new_clinic_phone)],
             EXP_CONFIRM_CLINIC: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_confirm_clinic)],
             EXP_NEIGHBORHOOD: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_get_neighborhood)],
-            EXP_DOMAIN: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_get_domain)],
-            EXP_APPROACH: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_get_approach)],
+            EXP_DOMAIN: [CallbackQueryHandler(exp_domain_callback, pattern="^expdom_")],
+            EXP_APPROACH: [CallbackQueryHandler(exp_approach_callback, pattern="^expapp_")],
             EXP_CONTENT: [MessageHandler((filters.TEXT | filters.VOICE) & ~filters.COMMAND, exp_save_content)],
             SEARCH_TYPE: [MessageHandler(filters.TEXT & ~filters.COMMAND, select_search_type)],
             SEARCH_QUERY: [MessageHandler(filters.TEXT & ~filters.COMMAND, perform_search)],
@@ -1774,8 +1866,8 @@ async def run_bot_and_server() -> None:
             TH_NEW_CLINIC_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_new_clinic_phone)],
             TH_CONFIRM_CLINIC: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_confirm_clinic)],
             TH_NEIGHBORHOOD: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_get_neighborhood)],
-            TH_DOMAIN: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_get_domain)],
-            TH_APPROACH: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_get_approach)],
+            TH_DOMAIN: [CallbackQueryHandler(th_domain_callback, pattern="^thdom_")],
+            TH_APPROACH: [CallbackQueryHandler(th_approach_callback, pattern="^thapp_")],
             TH_BIO: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_save_profile)],
             GUIDE_MENU: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_guide_topic)],
         },
