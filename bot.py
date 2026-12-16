@@ -1,6 +1,7 @@
 import os
 import io
 import sys
+import html
 import json
 import asyncio
 import logging
@@ -13,6 +14,7 @@ from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
 )
+from telegram.constants import ParseMode
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -49,7 +51,13 @@ RENDER_EXTERNAL_URL = os.environ.get(
 ).strip()
 PORT = int(os.environ.get("PORT", "8080") or "8080")
 
-SUPPORT_HINT = f"\n\n💬 اگر در این مرحله به مشکلی برخوردید یا نیاز به راهنمایی دارید، به آیدی {SUPPORT_ID} پیام دهید تا مشکل شما حل شود."
+SUPPORT_HINT = (
+    f"\n\n💬 اگر در این مرحله به مشکلی برخوردید یا نیاز به راهنمایی دارید، "
+    f"به آیدی {SUPPORT_ID} پیام دهید تا مشکل شما حل شود."
+)
+
+def esc(val) -> str:
+    return html.escape(str(val)) if val is not None else ""
 
 # ---------------------------------------------------------
 # ۳. اتصال ناهمزمان (Async) به دیتابیس Turso و همگام‌سازی جداول
@@ -404,58 +412,64 @@ async def build_clinics_keyboard(include_add_new: bool = True) -> ReplyKeyboardM
     return ReplyKeyboardMarkup(buttons, resize_keyboard=True)
 
 # ---------------------------------------------------------
-# ۵. شروع گفتگو، تفکیک نقش مراجع / درمانگر و راهنمای آموزشی
+# ۵. شروع گفتگو، تفکیک نقش مراجع / درمانگر و راهنمای آموزشی (با HTML)
 # ---------------------------------------------------------
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.clear()
     user = update.effective_user
     welcome_text = f"""سلام! به «سروش» خوش آمدید 🌱✨
 
-«سروش» پلتفرم جامع و امن معرفی درمانگران و اشتراک تجربه‌های واقعی مراجعان در **مشهد** است.
-• **مراجعان** می‌توانند به صورت کاملاً ناشناس تجربه خود را (متنی یا صوتی) ثبت کنند و درمانگر مناسب را جستجو نمایند.
-• **درمانگران** دارای پروانه اشتغال در مشهد نیز می‌توانند اطلاعات حرفه‌ای و کلینیک خود را ثبت کنند تا مراجعان راحت‌تر آن‌ها را بیابند.
+«سروش» پلتفرم جامع و امن معرفی درمانگران و اشتراک تجربه‌های واقعی مراجعان در <b>مشهد</b> است.
+• <b>مراجعان</b> می‌توانند به صورت کاملاً ناشناس تجربه خود را (متنی یا صوتی) ثبت کنند و درمانگر مناسب را جستجو نمایند.
+• <b>درمانگران</b> دارای پروانه اشتغال در مشهد نیز می‌توانند اطلاعات حرفه‌ای و کلینیک خود را ثبت کنند تا مراجعان راحت‌تر آن‌ها را بیابند.
 
 💬 پشتیبانی و راهنمایی: {SUPPORT_ID}
 
 👇 برای شروع، نقش خود را انتخاب کنید:"""
     await update.message.reply_text(
         welcome_text,
-        parse_mode="Markdown",
+        parse_mode=ParseMode.HTML,
         reply_markup=get_start_keyboard(user.id),
     )
     return ConversationHandler.END
 
 async def enter_client_mode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    msg = (
+        "👤 <b>بخش مراجعان</b>\n\n"
+        "• از گزینه <b>«🔍 جستجوی درمانگر»</b> برای دیدن تجربه‌های واقعی و پروفایل درمانگران مشهد استفاده کنید.\n"
+        "• از گزینه <b>«✍️ ثبت تجربه (متنی یا صوتی)»</b> تجربه سازنده خود را به صورت کاملاً ناشناس با دیگران به اشتراک بگذارید:"
+        f"\n\n💬 راهنمایی و پشتیبانی: {SUPPORT_ID}"
+    )
     await update.message.reply_text(
-        "👤 **بخش مراجعان**\n\n"
-        "• از گزینه **«🔍 جستجوی درمانگر»** برای دیدن تجربه‌های واقعی و پروفایل درمانگران مشهد استفاده کنید.\n"
-        "• از گزینه **«✍️ ثبت تجربه (متنی یا صوتی)»** تجربه سازنده خود را به صورت کاملاً ناشناس با دیگران به اشتراک بگذارید:"
-        f"\n\n💬 راهنمایی و پشتیبانی: {SUPPORT_ID}",
-        parse_mode="Markdown",
+        msg,
+        parse_mode=ParseMode.HTML,
         reply_markup=CLIENT_MENU_KEYBOARD,
     )
     return ConversationHandler.END
 
 async def enter_therapist_mode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    await update.message.reply_text(
-        "🩺 **بخش همکاران و درمانگران مشهد**\n\n"
+    msg = (
+        "🩺 <b>بخش همکاران و درمانگران مشهد</b>\n\n"
         "همکار گرامی، خوش آمدید.\n"
         "با ثبت مشخصات حرفه‌ای، شماره نظام روانشناسی، رویکرد و اطلاعات کلینیک خود، به مراجعان کمک می‌کنید انتخاب آگاهانه‌تری داشته باشند.\n\n"
         f"💬 پشتیبانی همکاران: {SUPPORT_ID}\n\n"
-        "👇 برای ثبت اطلاعات روی دکمه زیر بزنید:",
-        parse_mode="Markdown",
+        "👇 برای ثبت اطلاعات روی دکمه زیر بزنید:"
+    )
+    await update.message.reply_text(
+        msg,
+        parse_mode=ParseMode.HTML,
         reply_markup=THERAPIST_MENU_KEYBOARD,
     )
     return ConversationHandler.END
 
 async def open_guide_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    guide_intro = """🧭 **راهنمای انتخاب آگاهانه درمانگر**
+    guide_intro = """🧭 <b>راهنمای انتخاب آگاهانه درمانگر</b>
 
 انتخاب یک درمانگر خوب، مهم‌ترین قدم در مسیر رشد و حال خوب است.
 برای اینکه با آگاهی کامل تصمیم بگیرید، یکی از موضوعات زیر را انتخاب کنید 👇"""
     await update.message.reply_text(
         guide_intro,
-        parse_mode="Markdown",
+        parse_mode=ParseMode.HTML,
         reply_markup=GUIDE_KEYBOARD,
     )
     return GUIDE_MENU
@@ -466,72 +480,72 @@ async def handle_guide_topic(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return await start(update, context)
 
     if "اخلاق" in choice:
-        text = """⚖️ **اخلاق حرفه‌ای و خطوط قرمز در اتاق درمان**
+        text = """⚖️ <b>اخلاق حرفه‌ای و خطوط قرمز در اتاق درمان</b>
 
-🔒 **رازدارای مطلق:**
+🔒 <b>رازدارای مطلق:</b>
 تمام صحبت‌های شما در اتاق درمان کاملاً محرمانه است و بدون رضایت کتبی شما (مگر در موارد خطر جانی فوری) در اختیار هیچ‌کس حتی خانواده قرار نمی‌گیرد.
 
-🚧 **مرزبندی شفاف حرفه‌ای:**
+🚧 <b>مرزبندی شفاف حرفه‌ای:</b>
 درمانگر متعهد، هیچ‌گونه رابطه دوستی، عاطفی، مالی یا خانوادگی خارج از چارچوب جلسات با مراجع برقرار نمی‌کند.
 
-🤝 **احترام و عدم قضاوت:**
+🤝 <b>احترام و عدم قضاوت:</b>
 اتاق درمان جای سرزنش یا تحمیل عقاید شخصی درمانگر نیست؛ درمانگر به ارزش‌ها و استقلال شما در تصمیم‌گیری احترام می‌گذارد.
 
-📋 **شفافیت در روند و هزینه:**
+📋 <b>شفافیت در روند و هزینه:</b>
 مدت جلسه، هزینه و قواعد کنسلی باید از همان جلسه اول به صورت روشن به شما اعلام شود."""
     elif "چک‌لیست" in choice:
-        text = """🎓 **چک‌لیست انتخاب یک درمانگر حرفه‌ای**
+        text = """🎓 <b>چک‌لیست انتخاب یک درمانگر حرفه‌ای</b>
 
-🪪 **۱. پروانه اشتغال تخصصی:**
+🪪 <b>۱. پروانه اشتغال تخصصی:</b>
 مطمئن شوید درمانگر دارای مدرک تحصیلی مرتبط، شماره نظام روانشناسی و پروانه کار معتبر از سازمان نظام روانشناسی است.
 
-🎯 **۲. تناسب تخصص با مسئله شما:**
+🎯 <b>۲. تناسب تخصص با مسئله شما:</b>
 هر درمانگری در حوزه‌های خاصی (فردی، زوج، کودک، خانواده و...) آموزش تخصصی دیده است؛ درمانگری را انتخاب کنید که متناسب با دغدغه فعلی شما باشد.
 
-💚 **۳. احساس امنیت و درک شدن (اتحاد درمانی):**
+💚 <b>۳. احساس امنیت و درک شدن (اتحاد درمانی):</b>
 پژوهش‌ها نشان می‌دهند مهم‌ترین عامل موفقیت درمان، احساس امنیت و همدلی در ۲ تا ۳ جلسه اول است. اگر احساس راحتی ندارید، تغییر درمانگر حق طبیعی شماست.
 
-⏳ **۴. پرهیز از وعده‌های معجزه‌آسا:**
+⏳ <b>۴. پرهیز از وعده‌های معجزه‌آسا:</b>
 تغییر روانی یک فرآیند تدریجی و مشترک است؛ از افرادی که وعده درمان قطعی در یک جلسه را می‌دهند فاصله بگیرید."""
     elif "رویکرد" in choice:
-        text = """🧠 **آشنایی خیلی خلاصه با رویکردهای درمانی**
+        text = """🧠 <b>آشنایی خیلی خلاصه با رویکردهای درمانی</b>
 
-🌱 **انسان‌گرا و وجودی:**
+🌱 <b>انسان‌گرا و وجودی:</b>
 تمرکز بر رشد فردی، شناخت خود واقعی، یافتن معنا، مسئولیت‌پذیری و تجربه «اینجا و اکنون» در فضایی صمیمی و بدون قضاوت.
 
-🧩 **شناختی-رفتاری (CBT):**
+🧩 <b>شناختی-رفتاری (CBT):</b>
 شناسایی و اصلاح خطاهای فکری و رفتارهایی که باعث اضطراب، وسواس یا افسردگی می‌شوند (ساختارمند و تمرین‌محور).
 
-🪤 **طرحواره‌درمانی:**
+🪤 <b>طرحواره‌درمانی:</b>
 ریشه‌یابی «تله‌های زندگی» و الگوهای تکراری که از دوران کودکی شکل گرفته‌اند و در روابط و انتخاب‌های امروز تکرار می‌شوند.
 
-❤️ **متمرکز بر هیجان (EFT):**
+❤️ <b>متمرکز بر هیجان (EFT):</b>
 کمک به شناخت، تجربه و تنظیم هیجان‌های عمیق و ترمیم دلبستگی (بسیار موثر در زوج‌درمانی و روابط عاطفی).
 
-🌊 **روان‌پویشی کوتاه‌مدت و تحلیلی:**
+🌊 <b>روان‌پویشی کوتاه‌مدت و تحلیلی:</b>
 کاوش در تعارض‌های ناخودآگاه، دفاع‌های روانی و ریشه‌های عمیق هیجانی برای رسیدن به تغییرات پایدار.
 
-🧭 **پذیرش و تعهد (ACT):**
+🧭 <b>پذیرش و تعهد (ACT):</b>
 آموزش پذیرش افکار و هیجان‌های دشوار به جای جنگیدن با آن‌ها و حرکت به سمت ارزش‌های مهم زندگی."""
     elif "نحوه کار" in choice:
-        text = f"""📖 **سروش چطور به شما کمک می‌کند؟**
+        text = f"""📖 <b>سروش چطور به شما کمک می‌کند؟</b>
 
-✍️ **ثبت تجربه ناشناس (متنی یا صوتی):**
+✍️ <b>ثبت تجربه ناشناس (متنی یا صوتی):</b>
 اگر تجربه مثبت و سازنده‌ای از جلسات درمان در مشهد داشته‌اید، بدون ثبت نام و هویت خودتان آن را ثبت کنید تا چراغ راه دیگران باشد.
 
-🩺 **معرفی درمانگران دارای مجوز:**
+🩺 <b>معرفی درمانگران دارای مجوز:</b>
 درمانگران مشهد با شماره نظام روانشناسی و اطلاعات کلینیک در سامانه ثبت می‌شوند تا اطلاعات تماس و آدرس دقیق در دسترس شما باشد.
 
-🔍 **جستجوی خلوت و هوشمند:**
+🔍 <b>جستجوی خلوت و هوشمند:</b>
 در نتایج جستجو ابتدا خلاصه تجربه نمایش داده می‌شود و با زدن دکمه جزئیات می‌توانید آدرس، تلفن، رویکرد و حوزه درمان را ببینید.
 
-📞 **ارتباط مستقیم با پشتیبانی:** {SUPPORT_ID}"""
+📞 <b>ارتباط مستقیم با پشتیبانی:</b> {SUPPORT_ID}"""
     else:
         text = "👇 لطفاً یکی از موضوعات زیر را انتخاب کنید:"
 
     await update.message.reply_text(
         text,
-        parse_mode="Markdown",
+        parse_mode=ParseMode.HTML,
         reply_markup=GUIDE_KEYBOARD,
     )
     return GUIDE_MENU
@@ -543,11 +557,11 @@ async def start_exp_submit(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     context.user_data.clear()
     await track_step(update.effective_user.id, "مراجع: ۱. وارد کردن نام درمانگر", role="مراجع")
     await update.message.reply_text(
-        "📍 **گام ۱ از ۷ — نام درمانگر**\n\n"
+        "📍 <b>گام ۱ از ۷ — نام درمانگر</b>\n\n"
         "👤 نام و نام خانوادگی درمانگر را بنویسید (بدون پیشوند دکتر):\n"
         "✍️ مثال: علی رضایی"
         f"{SUPPORT_HINT}",
-        parse_mode="Markdown",
+        parse_mode=ParseMode.HTML,
         reply_markup=ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True),
     )
     return EXP_THERAPIST_NAME
@@ -558,7 +572,8 @@ async def exp_get_therapist(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return await start(update, context)
     if len(text) < 3:
         await update.message.reply_text(
-            f"⚠️ لطفاً نام و نام خانوادگی درمانگر را کامل‌تر وارد کنید:{SUPPORT_HINT}"
+            f"⚠️ لطفاً نام و نام خانوادگی درمانگر را کامل‌تر وارد کنید:{SUPPORT_HINT}",
+            parse_mode=ParseMode.HTML,
         )
         return EXP_THERAPIST_NAME
 
@@ -566,9 +581,9 @@ async def exp_get_therapist(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     await track_step(update.effective_user.id, "مراجع: ۲. انتخاب کلینیک", role="مراجع")
     kb = await build_clinics_keyboard(include_add_new=True)
     await update.message.reply_text(
-        "📍 **گام ۲ از ۷ — محل برگزاری جلسات**\n\n"
+        "📍 <b>گام ۲ از ۷ — محل برگزاری جلسات</b>\n\n"
         "🏥 کلینیک را از لیست زیر انتخاب کنید (اگر در لیست نیست، گزینه «➕ ثبت کلینیک جدید» را بزنید):",
-        parse_mode="Markdown",
+        parse_mode=ParseMode.HTML,
         reply_markup=kb,
     )
     return EXP_CLINIC_SELECT
@@ -603,6 +618,7 @@ async def exp_select_clinic(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await update.message.reply_text(
             "⚠️ لطفاً نام کلینیک را از دکمه‌های زیر انتخاب کنید یا گزینه «➕ ثبت کلینیک جدید» را بزنید:"
             f"{SUPPORT_HINT}",
+            parse_mode=ParseMode.HTML,
             reply_markup=kb,
         )
         return EXP_CLINIC_SELECT
@@ -625,11 +641,11 @@ async def exp_select_clinic(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         context.user_data["clinic_phone"] = existing_phone or "ثبت نشده"
         await track_step(update.effective_user.id, "مراجع: ۲-ج. تایید اطلاعات کلینیک", role="مراجع")
         await update.message.reply_text(
-            f"🏥 اطلاعات ثبت‌شده برای **{text}**:\n"
-            f"🗺 **آدرس:** {existing_addr or 'ثبت نشده'}\n"
-            f"☎️ **شماره تماس:** {existing_phone or 'ثبت نشده'}\n\n"
+            f"🏥 اطلاعات ثبت‌شده برای <b>{esc(text)}</b>:\n"
+            f"🗺 <b>آدرس:</b> {esc(existing_addr or 'ثبت نشده')}\n"
+            f"☎️ <b>شماره تماس:</b> {esc(existing_phone or 'ثبت نشده')}\n\n"
             "آیا این اطلاعات را تایید می‌کنید؟",
-            parse_mode="Markdown",
+            parse_mode=ParseMode.HTML,
             reply_markup=ReplyKeyboardMarkup(
                 [["✅ بله، تایید اطلاعات"], ["✏️ اصلاح آدرس و تلفن"], [BACK_BTN]],
                 resize_keyboard=True,
@@ -640,8 +656,8 @@ async def exp_select_clinic(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         context.user_data["is_new_clinic"] = True
         await track_step(update.effective_user.id, "مراجع: ۲-د. نوشتن آدرس کلینیک", role="مراجع")
         await update.message.reply_text(
-            f"🗺 آدرس دقیق **{text}** را بنویسید (یا رد کردن را بزنید):",
-            parse_mode="Markdown",
+            f"🗺 آدرس دقیق <b>{esc(text)}</b> را بنویسید (یا رد کردن را بزنید):",
+            parse_mode=ParseMode.HTML,
             reply_markup=ReplyKeyboardMarkup([["⏭ رد کردن آدرس"], [BACK_BTN]], resize_keyboard=True),
         )
         return EXP_NEW_CLINIC_ADDR
@@ -653,8 +669,8 @@ async def exp_new_clinic_name(update: Update, context: ContextTypes.DEFAULT_TYPE
     context.user_data["clinic_name"] = text
     await track_step(update.effective_user.id, "مراجع: ۲-د. نوشتن آدرس کلینیک", role="مراجع")
     await update.message.reply_text(
-        f"🗺 آدرس کلینیک **{text}** را بنویسید:",
-        parse_mode="Markdown",
+        f"🗺 آدرس کلینیک <b>{esc(text)}</b> را بنویسید:",
+        parse_mode=ParseMode.HTML,
         reply_markup=ReplyKeyboardMarkup([["⏭ رد کردن آدرس"], [BACK_BTN]], resize_keyboard=True),
     )
     return EXP_NEW_CLINIC_ADDR
@@ -678,9 +694,9 @@ async def exp_new_clinic_phone(update: Update, context: ContextTypes.DEFAULT_TYP
     context.user_data["clinic_phone"] = "ثبت نشده" if text == "⏭ رد کردن شماره تلفن" else text
     await track_step(update.effective_user.id, "مراجع: ۳. انتخاب محله", role="مراجع")
     await update.message.reply_text(
-        "📍 **گام ۳ از ۷ — محدوده جغرافیایی**\n\n"
+        "📍 <b>گام ۳ از ۷ — محدوده جغرافیایی</b>\n\n"
         "محله کلینیک یا مطب در مشهد را از دکمه‌های زیر انتخاب کنید:",
-        parse_mode="Markdown",
+        parse_mode=ParseMode.HTML,
         reply_markup=NEIGHBORHOOD_KEYBOARD,
     )
     return EXP_NEIGHBORHOOD
@@ -698,9 +714,9 @@ async def exp_confirm_clinic(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return EXP_NEW_CLINIC_ADDR
     await track_step(update.effective_user.id, "مراجع: ۳. انتخاب محله", role="مراجع")
     await update.message.reply_text(
-        "📍 **گام ۳ از ۷ — محدوده جغرافیایی**\n\n"
+        "📍 <b>گام ۳ از ۷ — محدوده جغرافیایی</b>\n\n"
         "محله کلینیک در مشهد را از دکمه‌های زیر انتخاب کنید:",
-        parse_mode="Markdown",
+        parse_mode=ParseMode.HTML,
         reply_markup=NEIGHBORHOOD_KEYBOARD,
     )
     return EXP_NEIGHBORHOOD
@@ -712,6 +728,7 @@ async def exp_get_neighborhood(update: Update, context: ContextTypes.DEFAULT_TYP
     if text not in ALLOWED_NEIGHBORHOODS:
         await update.message.reply_text(
             f"⚠️ لطفاً محله را فقط از دکمه‌های زیر انتخاب کنید:{SUPPORT_HINT}",
+            parse_mode=ParseMode.HTML,
             reply_markup=NEIGHBORHOOD_KEYBOARD,
         )
         return EXP_NEIGHBORHOOD
@@ -719,10 +736,10 @@ async def exp_get_neighborhood(update: Update, context: ContextTypes.DEFAULT_TYP
     context.user_data["neighborhood"] = text
     await track_step(update.effective_user.id, "مراجع: ۴. انتخاب حوزه درمان", role="مراجع")
     await update.message.reply_text(
-        "📍 **گام ۴ از ۷ — حوزه جلسات**\n\n"
+        "📍 <b>گام ۴ از ۷ — حوزه جلسات</b>\n\n"
         "🎯 جلسات شما بیشتر در چه حوزه‌ای بوده است؟\n"
-        "_(توجه: تشخیص دقیق مسئله نیازمند ارزیابی تخصصی در اتاق درمان است؛ اینجا فقط موضوع کلی جلسات را انتخاب کنید)_",
-        parse_mode="Markdown",
+        "<i>(توجه: تشخیص دقیق مسئله نیازمند ارزیابی تخصصی در اتاق درمان است؛ اینجا فقط موضوع کلی جلسات را انتخاب کنید)</i>",
+        parse_mode=ParseMode.HTML,
         reply_markup=DOMAIN_KEYBOARD,
     )
     return EXP_DOMAIN
@@ -734,6 +751,7 @@ async def exp_get_domain(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if text not in ALLOWED_DOMAINS:
         await update.message.reply_text(
             f"⚠️ لطفاً حوزه درمان را از دکمه‌های زیر انتخاب کنید:{SUPPORT_HINT}",
+            parse_mode=ParseMode.HTML,
             reply_markup=DOMAIN_KEYBOARD,
         )
         return EXP_DOMAIN
@@ -741,9 +759,9 @@ async def exp_get_domain(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     context.user_data["therapy_domain"] = text
     await track_step(update.effective_user.id, "مراجع: ۵. انتخاب رویکرد", role="مراجع")
     await update.message.reply_text(
-        "📍 **گام ۵ از ۷ — رویکرد درمانی**\n\n"
-        "🧠 اگر رویکرد درمانگر را می‌دانید انتخاب کنید (در غیر این صورت دکمه **«مطمئن نیستم / نمی‌دانم»** را بزنید):",
-        parse_mode="Markdown",
+        "📍 <b>گام ۵ از ۷ — رویکرد درمانی</b>\n\n"
+        "🧠 اگر رویکرد درمانگر را می‌دانید انتخاب کنید (در غیر این صورت دکمه <b>«مطمئن نیستم / نمی‌دانم»</b> را بزنید):",
+        parse_mode=ParseMode.HTML,
         reply_markup=APPROACH_KEYBOARD,
     )
     return EXP_APPROACH
@@ -755,6 +773,7 @@ async def exp_get_approach(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if text not in ALLOWED_APPROACHES:
         await update.message.reply_text(
             f"⚠️ لطفاً یکی از گزینه‌های زیر را انتخاب کنید:{SUPPORT_HINT}",
+            parse_mode=ParseMode.HTML,
             reply_markup=APPROACH_KEYBOARD,
         )
         return EXP_APPROACH
@@ -762,11 +781,11 @@ async def exp_get_approach(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     context.user_data["approach"] = text
     await track_step(update.effective_user.id, "مراجع: ۶. ارسال متن یا ویس تجربه", role="مراجع")
     await update.message.reply_text(
-        "📍 **گام ۶ از ۷ — شرح تجربه شما (متنی یا صوتی)**\n\n"
-        "📝 تجربه مثبت و سازنده خود را از جلسات بنویسید **یا یک پیام صوتی (Voice) ضبط و ارسال کنید**.\n"
+        "📍 <b>گام ۶ از ۷ — شرح تجربه شما (متنی یا صوتی)</b>\n\n"
+        "📝 تجربه مثبت و سازنده خود را از جلسات بنویسید <b>یا یک پیام صوتی (Voice) ضبط و ارسال کنید</b>.\n"
         "🔒 هویت و آیدی شما کاملاً ناشناس می‌ماند و در هیچ بخشی نمایش داده نمی‌شود:"
         f"{SUPPORT_HINT}",
-        parse_mode="Markdown",
+        parse_mode=ParseMode.HTML,
         reply_markup=ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True),
     )
     return EXP_CONTENT
@@ -784,7 +803,8 @@ async def exp_save_content(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             return await start(update, context)
     else:
         await update.message.reply_text(
-            f"⚠️ لطفاً تجربه خود را به صورت متن بنویسید یا یک پیام صوتی (Voice) ارسال کنید:{SUPPORT_HINT}"
+            f"⚠️ لطفاً تجربه خود را به صورت متن بنویسید یا یک پیام صوتی (Voice) ارسال کنید:{SUPPORT_HINT}",
+            parse_mode=ParseMode.HTML,
         )
         return EXP_CONTENT
 
@@ -839,23 +859,23 @@ async def exp_save_content(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await track_step(update.effective_user.id, "تکمیل‌شده", role="مراجع", status="completed")
 
         await update.message.reply_text(
-            "✅ **گام ۷ از ۷ — ثبت موفق!**\n\n"
+            "✅ <b>گام ۷ از ۷ — ثبت موفق!</b>\n\n"
             "سپاس از همراهی شما 🌱 تجربه ارزشمندتان به صورت کاملاً ناشناس ثبت شد و پس از تایید، در سامانه نمایش داده خواهد شد.",
-            parse_mode="Markdown",
+            parse_mode=ParseMode.HTML,
             reply_markup=get_start_keyboard(update.effective_user.id),
         )
 
         if ADMIN_ID:
             new_clinic_tag = "🆕 (کلینیک/اطلاعات جدید)" if is_new_clinic else ""
-            admin_msg = f"""🆕 **تجربه جدید مراجع (کد #{exp_id})**
+            admin_msg = f"""🆕 <b>تجربه جدید مراجع (کد #{exp_id})</b>
 
-👤 **درمانگر:** {data.get('therapist_name')}
-🏥 **کلینیک:** {clinic_name} {new_clinic_tag}
-🗺 **آدرس:** {clinic_address} | ☎️ **تلفن:** {clinic_phone}
-📍 **محله:** {data.get('neighborhood')}
-🎯 **حوزه:** {data.get('therapy_domain')} | 🧠 **رویکرد:** {data.get('approach')}
-📝 **شرح تجربه:**
-{exp_text}"""
+👤 <b>درمانگر:</b> {esc(data.get('therapist_name'))}
+🏥 <b>کلینیک:</b> {esc(clinic_name)} {new_clinic_tag}
+🗺 <b>آدرس:</b> {esc(clinic_address)} | ☎️ <b>تلفن:</b> {esc(clinic_phone)}
+📍 <b>محله:</b> {esc(data.get('neighborhood'))}
+🎯 <b>حوزه:</b> {esc(data.get('therapy_domain'))} | 🧠 <b>رویکرد:</b> {esc(data.get('approach'))}
+📝 <b>شرح تجربه:</b>
+{esc(exp_text)}"""
             kb = InlineKeyboardMarkup([
                 [
                     InlineKeyboardButton("✅ تایید و انتشار", callback_data=f"exp_approve_{exp_id}"),
@@ -868,14 +888,14 @@ async def exp_save_content(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                         chat_id=ADMIN_ID,
                         voice=voice_id,
                         caption=admin_msg,
-                        parse_mode="Markdown",
+                        parse_mode=ParseMode.HTML,
                         reply_markup=kb,
                     )
                 else:
                     await context.bot.send_message(
                         chat_id=ADMIN_ID,
                         text=admin_msg,
-                        parse_mode="Markdown",
+                        parse_mode=ParseMode.HTML,
                         reply_markup=kb,
                     )
             except Exception as e:
@@ -898,10 +918,10 @@ async def start_therapist_reg(update: Update, context: ContextTypes.DEFAULT_TYPE
     context.user_data.clear()
     await track_step(update.effective_user.id, "درمانگر: ۱. نام و نام خانوادگی", role="درمانگر")
     await update.message.reply_text(
-        "🩺 **ثبت‌نام درمانگر — گام ۱ از ۸**\n\n"
+        "🩺 <b>ثبت‌نام درمانگر — گام ۱ از ۸</b>\n\n"
         "👤 نام و نام خانوادگی خود را وارد کنید (مثال: دکتر رضا سعادت‌پور یا رضا سعادت‌پور):"
         f"{SUPPORT_HINT}",
-        parse_mode="Markdown",
+        parse_mode=ParseMode.HTML,
         reply_markup=ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True),
     )
     return TH_FULL_NAME
@@ -912,17 +932,18 @@ async def th_get_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
         return await start(update, context)
     if len(text) < 3:
         await update.message.reply_text(
-            f"⚠️ لطفاً نام و نام خانوادگی را کامل وارد کنید:{SUPPORT_HINT}"
+            f"⚠️ لطفاً نام و نام خانوادگی را کامل وارد کنید:{SUPPORT_HINT}",
+            parse_mode=ParseMode.HTML,
         )
         return TH_FULL_NAME
 
     context.user_data["th_name"] = text
     await track_step(update.effective_user.id, "درمانگر: ۲. شماره نظام روانشناسی", role="درمانگر")
     await update.message.reply_text(
-        "🩺 **گام ۲ از ۸ — شماره نظام روانشناسی**\n\n"
+        "🩺 <b>گام ۲ از ۸ — شماره نظام روانشناسی</b>\n\n"
         "🪪 لطفاً کد عضویت و پروانه اشتغال خود در سازمان نظام روانشناسی را وارد کنید (مثال: 61126):"
         f"{SUPPORT_HINT}",
-        parse_mode="Markdown",
+        parse_mode=ParseMode.HTML,
         reply_markup=ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True),
     )
     return TH_LICENSE
@@ -935,9 +956,9 @@ async def th_get_license(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await track_step(update.effective_user.id, "درمانگر: ۳. انتخاب کلینیک", role="درمانگر")
     kb = await build_clinics_keyboard(include_add_new=True)
     await update.message.reply_text(
-        "🩺 **گام ۳ از ۸ — کلینیک یا مرکز مشاوره**\n\n"
+        "🩺 <b>گام ۳ از ۸ — کلینیک یا مرکز مشاوره</b>\n\n"
         "🏥 کلینیک محل فعالیت خود در مشهد را انتخاب کنید (یا «➕ ثبت کلینیک جدید» را بزنید):",
-        parse_mode="Markdown",
+        parse_mode=ParseMode.HTML,
         reply_markup=kb,
     )
     return TH_CLINIC_SELECT
@@ -971,6 +992,7 @@ async def th_select_clinic(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         kb = await build_clinics_keyboard(include_add_new=True)
         await update.message.reply_text(
             f"⚠️ لطفاً کلینیک را از دکمه‌های زیر انتخاب کنید:{SUPPORT_HINT}",
+            parse_mode=ParseMode.HTML,
             reply_markup=kb,
         )
         return TH_CLINIC_SELECT
@@ -989,11 +1011,11 @@ async def th_select_clinic(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         context.user_data["clinic_address"] = existing_addr or "ثبت نشده"
         context.user_data["clinic_phone"] = existing_phone or "ثبت نشده"
         await update.message.reply_text(
-            f"🏥 اطلاعات ثبت‌شده برای **{text}**:\n"
-            f"🗺 **آدرس:** {existing_addr or 'ثبت نشده'}\n"
-            f"☎️ **تلفن نوبت‌دهی:** {existing_phone or 'ثبت نشده'}\n\n"
+            f"🏥 اطلاعات ثبت‌شده برای <b>{esc(text)}</b>:\n"
+            f"🗺 <b>آدرس:</b> {esc(existing_addr or 'ثبت نشده')}\n"
+            f"☎️ <b>تلفن نوبت‌دهی:</b> {esc(existing_phone or 'ثبت نشده')}\n\n"
             "آیا این اطلاعات صحیح است؟",
-            parse_mode="Markdown",
+            parse_mode=ParseMode.HTML,
             reply_markup=ReplyKeyboardMarkup(
                 [["✅ بله، تایید اطلاعات"], ["✏️ اصلاح آدرس و تلفن"], [BACK_BTN]],
                 resize_keyboard=True,
@@ -1003,8 +1025,8 @@ async def th_select_clinic(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     else:
         context.user_data["is_new_clinic"] = True
         await update.message.reply_text(
-            f"🗺 آدرس دقیق **{text}** را وارد کنید:",
-            parse_mode="Markdown",
+            f"🗺 آدرس دقیق <b>{esc(text)}</b> را وارد کنید:",
+            parse_mode=ParseMode.HTML,
             reply_markup=ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True),
         )
         return TH_NEW_CLINIC_ADDR
@@ -1015,8 +1037,8 @@ async def th_new_clinic_name(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return await start(update, context)
     context.user_data["clinic_name"] = text
     await update.message.reply_text(
-        f"🗺 آدرس دقیق **{text}** در مشهد را بنویسید:",
-        parse_mode="Markdown",
+        f"🗺 آدرس دقیق <b>{esc(text)}</b> در مشهد را بنویسید:",
+        parse_mode=ParseMode.HTML,
         reply_markup=ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True),
     )
     return TH_NEW_CLINIC_ADDR
@@ -1039,9 +1061,9 @@ async def th_new_clinic_phone(update: Update, context: ContextTypes.DEFAULT_TYPE
     context.user_data["clinic_phone"] = text
     await track_step(update.effective_user.id, "درمانگر: ۴. انتخاب محله", role="درمانگر")
     await update.message.reply_text(
-        "🩺 **گام ۴ از ۸ — محدوده جغرافیایی**\n\n"
+        "🩺 <b>گام ۴ از ۸ — محدوده جغرافیایی</b>\n\n"
         "📍 محله کلینیک در مشهد را انتخاب کنید:",
-        parse_mode="Markdown",
+        parse_mode=ParseMode.HTML,
         reply_markup=NEIGHBORHOOD_KEYBOARD,
     )
     return TH_NEIGHBORHOOD
@@ -1059,9 +1081,9 @@ async def th_confirm_clinic(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return TH_NEW_CLINIC_ADDR
     await track_step(update.effective_user.id, "درمانگر: ۴. انتخاب محله", role="درمانگر")
     await update.message.reply_text(
-        "🩺 **گام ۴ از ۸ — محدوده جغرافیایی**\n\n"
+        "🩺 <b>گام ۴ از ۸ — محدوده جغرافیایی</b>\n\n"
         "📍 محله کلینیک در مشهد را انتخاب کنید:",
-        parse_mode="Markdown",
+        parse_mode=ParseMode.HTML,
         reply_markup=NEIGHBORHOOD_KEYBOARD,
     )
     return TH_NEIGHBORHOOD
@@ -1073,6 +1095,7 @@ async def th_get_neighborhood(update: Update, context: ContextTypes.DEFAULT_TYPE
     if text not in ALLOWED_NEIGHBORHOODS:
         await update.message.reply_text(
             f"⚠️ لطفاً محله را از دکمه‌های زیر انتخاب کنید:{SUPPORT_HINT}",
+            parse_mode=ParseMode.HTML,
             reply_markup=NEIGHBORHOOD_KEYBOARD,
         )
         return TH_NEIGHBORHOOD
@@ -1080,9 +1103,9 @@ async def th_get_neighborhood(update: Update, context: ContextTypes.DEFAULT_TYPE
     context.user_data["neighborhood"] = text
     await track_step(update.effective_user.id, "درمانگر: ۵. حوزه تخصصی", role="درمانگر")
     await update.message.reply_text(
-        "🩺 **گام ۵ از ۸ — حوزه تخصصی**\n\n"
+        "🩺 <b>گام ۵ از ۸ — حوزه تخصصی</b>\n\n"
         "🎯 حوزه اصلی فعالیت درمانی خود را انتخاب کنید:",
-        parse_mode="Markdown",
+        parse_mode=ParseMode.HTML,
         reply_markup=DOMAIN_KEYBOARD,
     )
     return TH_DOMAIN
@@ -1094,6 +1117,7 @@ async def th_get_domain(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     if text not in ALLOWED_DOMAINS:
         await update.message.reply_text(
             f"⚠️ لطفاً حوزه تخصصی را از دکمه‌های زیر انتخاب کنید:{SUPPORT_HINT}",
+            parse_mode=ParseMode.HTML,
             reply_markup=DOMAIN_KEYBOARD,
         )
         return TH_DOMAIN
@@ -1101,9 +1125,9 @@ async def th_get_domain(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     context.user_data["therapy_domain"] = text
     await track_step(update.effective_user.id, "درمانگر: ۶. رویکرد درمانی", role="درمانگر")
     await update.message.reply_text(
-        "🩺 **گام ۶ از ۸ — رویکرد درمانی**\n\n"
+        "🩺 <b>گام ۶ از ۸ — رویکرد درمانی</b>\n\n"
         "🧠 رویکرد اصلی شما در اتاق درمان چیست؟",
-        parse_mode="Markdown",
+        parse_mode=ParseMode.HTML,
         reply_markup=APPROACH_KEYBOARD,
     )
     return TH_APPROACH
@@ -1115,6 +1139,7 @@ async def th_get_approach(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if text not in ALLOWED_APPROACHES:
         await update.message.reply_text(
             f"⚠️ لطفاً رویکرد را از دکمه‌های زیر انتخاب کنید:{SUPPORT_HINT}",
+            parse_mode=ParseMode.HTML,
             reply_markup=APPROACH_KEYBOARD,
         )
         return TH_APPROACH
@@ -1122,10 +1147,10 @@ async def th_get_approach(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     context.user_data["approach"] = text
     await track_step(update.effective_user.id, "درمانگر: ۷. معرفی کوتاه و سوابق", role="درمانگر")
     await update.message.reply_text(
-        "🩺 **گام ۷ از ۸ — معرفی کوتاه و سوابق حرفه‌ای**\n\n"
+        "🩺 <b>گام ۷ از ۸ — معرفی کوتاه و سوابق حرفه‌ای</b>\n\n"
         "📝 لطفاً در چند خط کوتاه، تحصیلات، دوره‌های تخصصی و محورهای کاری خود را برای نمایش به مراجعان بنویسید:"
         f"{SUPPORT_HINT}",
-        parse_mode="Markdown",
+        parse_mode=ParseMode.HTML,
         reply_markup=ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True),
     )
     return TH_BIO
@@ -1181,23 +1206,23 @@ async def th_save_profile(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await track_step(update.effective_user.id, "تکمیل‌شده", role="درمانگر", status="completed")
 
         await update.message.reply_text(
-            "✅ **گام ۸ از ۸ — ثبت موفق!**\n\n"
+            "✅ <b>گام ۸ از ۸ — ثبت موفق!</b>\n\n"
             "همکار گرامی، اطلاعات حرفه‌ای شما ثبت شد و پس از بررسی شماره نظام روانشناسی، پروفایل شما در سامانه منتشر خواهد شد 🌱",
-            parse_mode="Markdown",
+            parse_mode=ParseMode.HTML,
             reply_markup=get_start_keyboard(update.effective_user.id),
         )
 
         if ADMIN_ID:
-            admin_msg = f"""🩺 **درخواست ثبت‌نام درمانگر جدید (کد #{th_id})**
+            admin_msg = f"""🩺 <b>درخواست ثبت‌نام درمانگر جدید (کد #{th_id})</b>
 
-👤 **نام درمانگر:** {data.get('th_name')}
-🪪 **کد نظام روانشناسی:** `{data.get('th_license')}`
-🏥 **کلینیک:** {clinic_name}
-🗺 **آدرس:** {clinic_address} | ☎️ **تلفن:** {clinic_phone}
-📍 **محله:** {data.get('neighborhood')}
-🎯 **حوزه:** {data.get('therapy_domain')} | 🧠 **رویکرد:** {data.get('approach')}
-📋 **معرفی و سوابق:**
-{bio_text}"""
+👤 <b>نام درمانگر:</b> {esc(data.get('th_name'))}
+🪪 <b>کد نظام روانشناسی:</b> <code>{esc(data.get('th_license'))}</code>
+🏥 <b>کلینیک:</b> {esc(clinic_name)}
+🗺 <b>آدرس:</b> {esc(clinic_address)} | ☎️ <b>تلفن:</b> {esc(clinic_phone)}
+📍 <b>محله:</b> {esc(data.get('neighborhood'))}
+🎯 <b>حوزه:</b> {esc(data.get('therapy_domain'))} | 🧠 <b>رویکرد:</b> {esc(data.get('approach'))}
+📋 <b>معرفی و سوابق:</b>
+{esc(bio_text)}"""
             kb = InlineKeyboardMarkup([
                 [
                     InlineKeyboardButton("✅ تایید پروفایل درمانگر", callback_data=f"th_approve_{th_id}"),
@@ -1208,7 +1233,7 @@ async def th_save_profile(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 await context.bot.send_message(
                     chat_id=ADMIN_ID,
                     text=admin_msg,
-                    parse_mode="Markdown",
+                    parse_mode=ParseMode.HTML,
                     reply_markup=kb,
                 )
             except Exception as e:
@@ -1329,25 +1354,25 @@ async def show_search_results(
             return ConversationHandler.END
 
         await update.message.reply_text(
-            "🔎 **نتایج یافت‌شده** (برای دیدن کلینیک، آدرس، تلفن و رویکرد هر مورد، روی دکمه زیر آن بزنید):",
-            parse_mode="Markdown",
+            "🔎 <b>نتایج یافت‌شده</b> (برای دیدن کلینیک، آدرس، تلفن و رویکرد هر مورد، روی دکمه زیر آن بزنید):",
+            parse_mode=ParseMode.HTML,
             reply_markup=CLIENT_MENU_KEYBOARD,
         )
 
         for th_id, th_name, th_bio in th_rows:
             card_text = (
-                f"🩺 **درمانگر:** {th_name} _(پروفایل تاییدشده)_\n"
-                f"📋 **معرفی:** {th_bio}"
+                f"🩺 <b>درمانگر:</b> {esc(th_name)} <i>(پروفایل تاییدشده)</i>\n"
+                f"📋 <b>معرفی:</b> {esc(th_bio)}"
             )
             kb = InlineKeyboardMarkup([
                 [InlineKeyboardButton("📋 مشاهده جزئیات کامل (کلینیک، آدرس، تلفن، رویکرد)", callback_data=f"detail_th_{th_id}")]
             ])
-            await update.message.reply_text(card_text, parse_mode="Markdown", reply_markup=kb)
+            await update.message.reply_text(card_text, parse_mode=ParseMode.HTML, reply_markup=kb)
 
         for exp_id, t_name, exp_text, voice_id in exp_rows:
             card_text = (
-                f"👤 **درمانگر:** {t_name}\n"
-                f"💬 **تجربه مراجع:** {exp_text}"
+                f"👤 <b>درمانگر:</b> {esc(t_name)}\n"
+                f"💬 <b>تجربه مراجع:</b> {esc(exp_text)}"
             )
             kb = InlineKeyboardMarkup([
                 [InlineKeyboardButton("📋 مشاهده جزئیات کامل (کلینیک، آدرس، تلفن، رویکرد)", callback_data=f"detail_exp_{exp_id}")]
@@ -1355,12 +1380,12 @@ async def show_search_results(
             if voice_id:
                 await update.message.reply_voice(
                     voice=voice_id,
-                    caption=card_text,
-                    parse_mode="Markdown",
+                    caption=card_text[:1024],
+                    parse_mode=ParseMode.HTML,
                     reply_markup=kb,
                 )
             else:
-                await update.message.reply_text(card_text, parse_mode="Markdown", reply_markup=kb)
+                await update.message.reply_text(card_text, parse_mode=ParseMode.HTML, reply_markup=kb)
 
     except Exception as e:
         logger.error(f"Search error: {e}")
@@ -1398,12 +1423,12 @@ async def handle_detail_callback(update: Update, context: ContextTypes.DEFAULT_T
                     return
                 r = rs.rows[0]
                 full_text = (
-                    f"👤 **درمانگر:** {r[0]}\n"
-                    f"🏥 **کلینیک:** {r[1]} (📍 {r[4]})\n"
-                    f"🗺 **آدرس:** {r[2]}\n"
-                    f"☎️ **شماره تماس:** {r[3]}\n"
-                    f"🎯 **حوزه درمان:** {r[5]} | 🧠 **رویکرد:** {r[6]}\n"
-                    f"💬 **تجربه مراجع:** {r[7]}"
+                    f"👤 <b>درمانگر:</b> {esc(r[0])}\n"
+                    f"🏥 <b>کلینیک:</b> {esc(r[1])} (📍 {esc(r[4])})\n"
+                    f"🗺 <b>آدرس:</b> {esc(r[2])}\n"
+                    f"☎️ <b>شماره تماس:</b> <code>{esc(r[3])}</code>\n"
+                    f"🎯 <b>حوزه درمان:</b> {esc(r[5])} | 🧠 <b>رویکرد:</b> {esc(r[6])}\n"
+                    f"💬 <b>تجربه مراجع:</b> {esc(r[7])}"
                 )
             else:
                 rs = await client.execute(
@@ -1422,18 +1447,18 @@ async def handle_detail_callback(update: Update, context: ContextTypes.DEFAULT_T
                     return
                 r = rs.rows[0]
                 full_text = (
-                    f"🩺 **درمانگر:** {r[0]} (کد نظام: `{r[1]}`)\n"
-                    f"🏥 **کلینیک:** {r[2]} (📍 {r[5]})\n"
-                    f"🗺 **آدرس:** {r[3]}\n"
-                    f"☎️ **شماره تماس:** {r[4]}\n"
-                    f"🎯 **حوزه تخصصی:** {r[6]} | 🧠 **رویکرد:** {r[7]}\n"
-                    f"📋 **معرفی و سوابق:** {r[8]}"
+                    f"🩺 <b>درمانگر:</b> {esc(r[0])} (کد نظام: <code>{esc(r[1])}</code>)\n"
+                    f"🏥 <b>کلینیک:</b> {esc(r[2])} (📍 {esc(r[5])})\n"
+                    f"🗺 <b>آدرس:</b> {esc(r[3])}\n"
+                    f"☎️ <b>شماره تماس:</b> <code>{esc(r[4])}</code>\n"
+                    f"🎯 <b>حوزه تخصصی:</b> {esc(r[6])} | 🧠 <b>رویکرد:</b> {esc(r[7])}\n"
+                    f"📋 <b>معرفی و سوابق:</b> {esc(r[8])}"
                 )
 
         if query.message.voice:
-            await query.edit_message_caption(caption=full_text, parse_mode="Markdown")
+            await query.edit_message_caption(caption=full_text[:1024], parse_mode=ParseMode.HTML)
         else:
-            await query.edit_message_text(text=full_text, parse_mode="Markdown")
+            await query.edit_message_text(text=full_text, parse_mode=ParseMode.HTML)
     except Exception as e:
         logger.error(f"Error expanding details: {e}")
 
@@ -1540,28 +1565,28 @@ async def show_funnel_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
         incomplete = total_started - total_completed
         lines = [
-            "📈 **آمار مسیر کاربران و ریزش مراحل (ناشناس)**\n",
-            f"👥 **کل شروع‌کنندگان فرآیند ثبت:** {total_started} نفر",
-            f"✅ **تکمیل‌شده تا انتها:** {total_completed} نفر",
-            f"⏸ **نیمه‌کاره رهاشده:** {incomplete} نفر\n",
-            "📍 **توقف کاربران بر اساس مرحله:**",
+            "📈 <b>آمار مسیر کاربران و ریزش مراحل (ناشناس)</b>\n",
+            f"👥 <b>کل شروع‌کنندگان فرآیند ثبت:</b> {total_started} نفر",
+            f"✅ <b>تکمیل‌شده تا انتها:</b> {total_completed} نفر",
+            f"⏸ <b>نیمه‌کاره رهاشده:</b> {incomplete} نفر\n",
+            "📍 <b>توقف کاربران بر اساس مرحله:</b>",
         ]
         if steps_rs.rows:
             for step_name, cnt in steps_rs.rows:
-                lines.append(f"• {step_name}: **{cnt} نفر**")
+                lines.append(f"• {esc(step_name)}: <b>{cnt} نفر</b>")
         else:
             lines.append("• موردی ثبت نشده است.")
 
-        lines.append("\n💬 **علت‌های اعلام‌شده توسط کاربران:**")
+        lines.append("\n💬 <b>علت‌های اعلام‌شده توسط کاربران:</b>")
         if reasons_rs.rows:
             for r_name, cnt in reasons_rs.rows:
-                lines.append(f"• {r_name}: **{cnt} نفر**")
+                lines.append(f"• {esc(r_name)}: <b>{cnt} نفر</b>")
         else:
             lines.append("• هنوز بازخوردی ثبت نشده است.")
 
         await update.message.reply_text(
             "\n".join(lines),
-            parse_mode="Markdown",
+            parse_mode=ParseMode.HTML,
             reply_markup=ADMIN_START_KEYBOARD,
         )
     except Exception as e:
@@ -1602,14 +1627,14 @@ async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     for item in pending_exps:
-        msg = f"""⏳ **تجربه مراجع در انتظار تایید (کد #{item[0]})**
+        msg = f"""⏳ <b>تجربه مراجع در انتظار تایید (کد #{item[0]})</b>
 
-👤 درمانگر: {item[1]}
-🏥 کلینیک: {item[2]}
-🗺 آدرس: {item[3]} | ☎️ تلفن: {item[4]}
-📍 محله: {item[5]}
-🎯 حوزه: {item[6]} | 🧠 رویکرد: {item[7]}
-📝 متن: {item[8]}"""
+👤 درمانگر: {esc(item[1])}
+🏥 کلینیک: {esc(item[2])}
+🗺 آدرس: {esc(item[3])} | ☎️ تلفن: {esc(item[4])}
+📍 محله: {esc(item[5])}
+🎯 حوزه: {esc(item[6])} | 🧠 رویکرد: {esc(item[7])}
+📝 متن: {esc(item[8])}"""
         kb = InlineKeyboardMarkup([
             [
                 InlineKeyboardButton("✅ تایید و انتشار", callback_data=f"exp_approve_{item[0]}"),
@@ -1617,26 +1642,26 @@ async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             ]
         ])
         if item[9]:
-            await update.message.reply_voice(voice=item[9], caption=msg, parse_mode="Markdown", reply_markup=kb)
+            await update.message.reply_voice(voice=item[9], caption=msg[:1024], parse_mode=ParseMode.HTML, reply_markup=kb)
         else:
-            await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=kb)
+            await update.message.reply_text(msg, parse_mode=ParseMode.HTML, reply_markup=kb)
 
     for th in pending_ths:
-        msg = f"""⏳ **پروفایل درمانگر در انتظار تایید (کد #{th[0]})**
+        msg = f"""⏳ <b>پروفایل درمانگر در انتظار تایید (کد #{th[0]})</b>
 
-🩺 درمانگر: {th[1]} (کد نظام: `{th[2]}`)
-🏥 کلینیک: {th[3]}
-🗺 آدرس: {th[4]} | ☎️ تلفن: {th[5]}
-📍 محله: {th[6]}
-🎯 حوزه: {th[7]} | 🧠 رویکرد: {th[8]}
-📋 سوابق: {th[9]}"""
+🩺 درمانگر: {esc(th[1])} (کد نظام: <code>{esc(th[2])}</code>)
+🏥 کلینیک: {esc(th[3])}
+🗺 آدرس: {esc(th[4])} | ☎️ تلفن: {esc(th[5])}
+📍 محله: {esc(th[6])}
+🎯 حوزه: {esc(th[7])} | 🧠 رویکرد: {esc(th[8])}
+📋 سوابق: {esc(th[9])}"""
         kb = InlineKeyboardMarkup([
             [
                 InlineKeyboardButton("✅ تایید پروفایل درمانگر", callback_data=f"th_approve_{th[0]}"),
                 InlineKeyboardButton("❌ رد کردن", callback_data=f"th_reject_{th[0]}"),
             ]
         ])
-        await update.message.reply_text(msg, parse_mode="Markdown", reply_markup=kb)
+        await update.message.reply_text(msg, parse_mode=ParseMode.HTML, reply_markup=kb)
 
 async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
@@ -1646,7 +1671,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     kind, action, item_id = query.data.split("_")
-    current_text = query.message.caption or query.message.text or ""
+    current_html = query.message.caption_html or query.message.text_html or esc(query.message.caption or query.message.text or "")
 
     async with get_db() as client:
         if kind == "exp":
@@ -1655,25 +1680,25 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 if rs.rows and rs.rows[0][0]:
                     await client.execute("UPDATE clinics SET status = 'approved' WHERE name = ?", [rs.rows[0][0]])
                 await client.execute("UPDATE experiences SET status = 'approved' WHERE id = ?", [item_id])
-                out = f"{current_text}\n\n✅ **تجربه تایید و منتشر شد.**"
+                out = f"{current_html}\n\n✅ <b>تجربه تایید و منتشر شد.</b>"
             else:
                 await client.execute("UPDATE experiences SET status = 'rejected' WHERE id = ?", [item_id])
-                out = f"{current_text}\n\n❌ **تجربه رد شد.**"
+                out = f"{current_html}\n\n❌ <b>تجربه رد شد.</b>"
         else:
             if action == "approve":
                 rs = await client.execute("SELECT clinic_name FROM therapists WHERE id = ?", [item_id])
                 if rs.rows and rs.rows[0][0]:
                     await client.execute("UPDATE clinics SET status = 'approved' WHERE name = ?", [rs.rows[0][0]])
                 await client.execute("UPDATE therapists SET status = 'approved' WHERE id = ?", [item_id])
-                out = f"{current_text}\n\n✅ **پروفایل درمانگر تایید و منتشر شد.**"
+                out = f"{current_html}\n\n✅ <b>پروفایل درمانگر تایید و منتشر شد.</b>"
             else:
                 await client.execute("UPDATE therapists SET status = 'rejected' WHERE id = ?", [item_id])
-                out = f"{current_text}\n\n❌ **پروفایل درمانگر رد شد.**"
+                out = f"{current_html}\n\n❌ <b>پروفایل درمانگر رد شد.</b>"
 
     if query.message.voice:
-        await query.edit_message_caption(caption=out, parse_mode="Markdown")
+        await query.edit_message_caption(caption=out[:1024], parse_mode=ParseMode.HTML)
     else:
-        await query.edit_message_text(text=out, parse_mode="Markdown")
+        await query.edit_message_text(text=out, parse_mode=ParseMode.HTML)
 
 async def export_backup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_user.id != ADMIN_ID:
