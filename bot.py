@@ -1900,4 +1900,254 @@ async def show_funnel_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 # ---------------------------------------------------------
 # ۱۰. پنل مدیریت، تایید تجربه‌ها و درمانگران + فایل پشتیبان (Backup)
-#
+# ---------------------------------------------------------
+async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    async with get_db() as client:
+        exp_rs = await client.execute(
+            """
+            SELECT id, therapist_name, clinic_name, clinic_address, clinic_phone,
+                   neighborhood, therapy_domain, approach, experience_text, voice_file_id
+            FROM experiences WHERE status = 'pending'
+            """
+        )
+        pending_exps = exp_rs.rows
+
+        th_rs = await client.execute(
+            """
+            SELECT id, full_name, license_number, clinic_name, clinic_address, clinic_phone,
+                   neighborhood, therapy_domain, approach, bio
+            FROM therapists WHERE status = 'pending'
+            """
+        )
+        pending_ths = th_rs.rows
+
+    if not pending_exps and not pending_ths:
+        await update.message.reply_text(
+            "🎉 هیچ تجربه یا پروفایل درمانگری در صف انتظار نیست!",
+            reply_markup=ADMIN_START_KEYBOARD,
+        )
+        return
+
+    for item in pending_exps:
+        msg = f"""⏳ <b>تجربه مراجع در انتظار تایید (کد #{item[0]})</b>
+
+👤 درمانگر: {esc(item[1])}
+🏥 کلینیک: {esc(item[2])}
+🗺 آدرس: {esc(item[3])} | ☎️ تلفن: {esc(item[4])}
+📍 محله: {esc(item[5])}
+🎯 حوزه‌ها: {esc(item[6])}
+🧠 رویکردها: {esc(item[7])}
+📝 متن: {esc(item[8])}"""
+        kb = InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("✅ تایید و انتشار", callback_data=f"exp_approve_{item[0]}"),
+                InlineKeyboardButton("❌ رد کردن", callback_data=f"exp_reject_{item[0]}"),
+            ]
+        ])
+        if item[9]:
+            await update.message.reply_voice(voice=item[9], caption=msg[:1024], parse_mode=ParseMode.HTML, reply_markup=kb)
+        else:
+            await update.message.reply_text(msg, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+    for th in pending_ths:
+        msg = f"""⏳ <b>پروفایل درمانگر در انتظار تایید (کد #{th[0]})</b>
+
+🩺 درمانگر: {esc(th[1])} (کد نظام: <code>{esc(th[2])}</code>)
+🏥 کلینیک: {esc(th[3])}
+🗺 آدرس: {esc(th[4])} | ☎️ تلفن: {esc(th[5])}
+📍 محله: {esc(th[6])}
+🎯 حوزه‌ها: {esc(th[7])}
+🧠 رویکردها: {esc(th[8])}
+📋 سوابق: {esc(th[9])}"""
+        kb = InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("✅ تایید پروفایل درمانگر", callback_data=f"th_approve_{th[0]}"),
+                InlineKeyboardButton("❌ رد کردن", callback_data=f"th_reject_{th[0]}"),
+            ]
+        ])
+        await update.message.reply_text(msg, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    await query.answer()
+
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    kind, action, item_id = query.data.split("_")
+    current_html = query.message.caption_html or query.message.text_html or esc(query.message.caption or query.message.text or "")
+
+    async with get_db() as client:
+        if kind == "exp":
+            if action == "approve":
+                rs = await client.execute("SELECT clinic_name FROM experiences WHERE id = ?", [item_id])
+                if rs.rows and rs.rows[0][0]:
+                    await client.execute("UPDATE clinics SET status = 'approved' WHERE name = ?", [rs.rows[0][0]])
+                await client.execute("UPDATE experiences SET status = 'approved' WHERE id = ?", [item_id])
+                out = f"{current_html}\n\n✅ <b>تجربه تایید و منتشر شد.</b>"
+            else:
+                await client.execute("UPDATE experiences SET status = 'rejected' WHERE id = ?", [item_id])
+                out = f"{current_html}\n\n❌ <b>تجربه رد شد.</b>"
+        else:
+            if action == "approve":
+                rs = await client.execute("SELECT clinic_name FROM therapists WHERE id = ?", [item_id])
+                if rs.rows and rs.rows[0][0]:
+                    await client.execute("UPDATE clinics SET status = 'approved' WHERE name = ?", [rs.rows[0][0]])
+                await client.execute("UPDATE therapists SET status = 'approved' WHERE id = ?", [item_id])
+                out = f"{current_html}\n\n✅ <b>پروفایل درمانگر تایید و منتشر شد.</b>"
+            else:
+                await client.execute("UPDATE therapists SET status = 'rejected' WHERE id = ?", [item_id])
+                out = f"{current_html}\n\n❌ <b>پروفایل درمانگر رد شد.</b>"
+
+    if query.message.voice:
+        await query.edit_message_caption(caption=out[:1024], parse_mode=ParseMode.HTML)
+    else:
+        await query.edit_message_text(text=out, parse_mode=ParseMode.HTML)
+
+async def export_backup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    try:
+        async with get_db() as client:
+            exp_rs = await client.execute("SELECT * FROM experiences ORDER BY id ASC")
+            th_rs = await client.execute("SELECT * FROM therapists ORDER BY id ASC")
+            clinics_rs = await client.execute("SELECT * FROM clinics ORDER BY id ASC")
+            app_rs = await client.execute("SELECT * FROM approaches ORDER BY id ASC")
+
+        backup_data = {
+            "exported_at": datetime.now(timezone.utc).isoformat(),
+            "experiences": [list(r) for r in exp_rs.rows],
+            "therapists": [list(r) for r in th_rs.rows],
+            "clinics": [list(r) for r in clinics_rs.rows],
+            "approaches": [list(r) for r in app_rs.rows],
+        }
+
+        json_bytes = json.dumps(backup_data, ensure_ascii=False, indent=2).encode("utf-8")
+        bio = io.BytesIO(json_bytes)
+        bio.name = f"soroush_full_backup_{datetime.now().strftime('%Y%m%d_%H%M')}.json"
+
+        await update.message.reply_document(
+            document=bio,
+            caption=f"📦 فایل پشتیبان کامل سروش\n✅ تجربه‌ها: {len(exp_rs.rows)} | درمانگران: {len(th_rs.rows)} | کلینیک‌ها: {len(clinics_rs.rows)}",
+            reply_markup=ADMIN_START_KEYBOARD,
+        )
+    except Exception as e:
+        logger.error(f"Backup export error: {e}")
+        await update.message.reply_text("⚠️ خطا در تهیه فایل پشتیبان.")
+
+# ---------------------------------------------------------
+# ۱۱. اجرای هم‌زمان وب‌سرور، Webhook تلگرام و تسک پیگیری خودکار
+# ---------------------------------------------------------
+async def health_check(request):
+    return web.Response(text="Soroush Bot is running!", status=200)
+
+async def run_bot_and_server() -> None:
+    logger.info("Starting Soroush Bot initialization...")
+    await init_db()
+
+    if not BOT_TOKEN:
+        logger.error("BOT_TOKEN environment variable is missing!")
+        return
+
+    application = Application.builder().token(BOT_TOKEN).build()
+
+    conv_handler = ConversationHandler(
+        entry_points=[
+            MessageHandler(filters.Regex("ثبت تجربه"), start_exp_submit),
+            MessageHandler(filters.Regex("ثبت اطلاعات و پروفایل درمانگر"), start_therapist_reg),
+            MessageHandler(filters.Regex("جستجوی درمانگر"), start_search),
+            MessageHandler(filters.Regex("راهنمای انتخاب آگاهانه درمانگر|راهنمای سروش"), open_guide_menu),
+        ],
+        states={
+            EXP_THERAPIST_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_get_therapist)],
+            EXP_CLINIC_SELECT: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_select_clinic)],
+            EXP_NEW_CLINIC_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_new_clinic_name)],
+            EXP_NEW_CLINIC_ADDR: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_new_clinic_addr)],
+            EXP_NEW_CLINIC_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_new_clinic_phone)],
+            EXP_CONFIRM_CLINIC: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_confirm_clinic)],
+            EXP_NEIGHBORHOOD: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_get_neighborhood)],
+            EXP_DOMAIN: [CallbackQueryHandler(exp_domain_callback, pattern="^expdom_")],
+            EXP_APPROACH: [CallbackQueryHandler(exp_approach_callback, pattern="^expapp_")],
+            EXP_NEW_APPROACH: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_add_new_approach_text)],
+            EXP_CONTENT: [MessageHandler((filters.TEXT | filters.VOICE) & ~filters.COMMAND, exp_save_content)],
+            SEARCH_TYPE: [MessageHandler(filters.TEXT & ~filters.COMMAND, select_search_type)],
+            SEARCH_QUERY: [MessageHandler(filters.TEXT & ~filters.COMMAND, perform_search)],
+            TH_FULL_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_get_name)],
+            TH_LICENSE: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_get_license)],
+            TH_CLINIC_SELECT: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_select_clinic)],
+            TH_NEW_CLINIC_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_new_clinic_name)],
+            TH_NEW_CLINIC_ADDR: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_new_clinic_addr)],
+            TH_NEW_CLINIC_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_new_clinic_phone)],
+            TH_CONFIRM_CLINIC: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_confirm_clinic)],
+            TH_NEIGHBORHOOD: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_get_neighborhood)],
+            TH_DOMAIN: [CallbackQueryHandler(th_domain_callback, pattern="^thdom_")],
+            TH_APPROACH: [CallbackQueryHandler(th_approach_callback, pattern="^thapp_")],
+            TH_NEW_APPROACH: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_add_new_approach_text)],
+            TH_BIO: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_save_profile)],
+            GUIDE_MENU: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_guide_topic)],
+        },
+        fallbacks=[
+            CommandHandler("start", start),
+            MessageHandler(filters.Regex("بازگشت به منوی اصلی"), start),
+        ],
+        allow_reentry=True,
+    )
+
+    application.add_handler(CommandHandler("start", start))
+    application.add_handler(CommandHandler("help", open_guide_menu))
+    application.add_handler(MessageHandler(filters.Regex("من مراجع هستم"), enter_client_mode))
+    application.add_handler(MessageHandler(filters.Regex("من درمانگر هستم"), enter_therapist_mode))
+    application.add_handler(MessageHandler(filters.Regex("بازگشت به منوی اصلی"), start))
+    application.add_handler(MessageHandler(filters.Regex("پنل مدیریت و تاییدها"), admin_panel))
+    application.add_handler(MessageHandler(filters.Regex("آمار ریزش و بازخوردها"), show_funnel_stats))
+    application.add_handler(MessageHandler(filters.Regex("دریافت فایل پشتیبان"), export_backup))
+    application.add_handler(CallbackQueryHandler(handle_detail_callback, pattern="^detail_"))
+    application.add_handler(CallbackQueryHandler(handle_drop_feedback_callback, pattern="^drop_"))
+    application.add_handler(CallbackQueryHandler(handle_admin_callback, pattern="^(exp|th)_(approve|reject)_"))
+    application.add_handler(conv_handler)
+    application.add_handler(
+        MessageHandler(
+            filters.Regex("اخلاق حرفه‌ای|چک‌لیست انتخاب|رویکردهای درمانی|نحوه کار با ربات"),
+            handle_guide_topic,
+        )
+    )
+
+    webhook_path = f"/{BOT_TOKEN}"
+    webhook_url = f"{RENDER_EXTERNAL_URL.rstrip('/')}{webhook_path}"
+
+    async def telegram_webhook(request):
+        try:
+            data = await request.json()
+            update = Update.de_json(data, application.bot)
+            await application.process_update(update)
+        except Exception as e:
+            logger.error(f"Webhook update error: {e}")
+        return web.Response(text="OK", status=200)
+
+    app = web.Application()
+    app.router.add_get("/", health_check)
+    app.router.add_post(webhook_path, telegram_webhook)
+
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", PORT)
+    await site.start()
+    logger.info(f"Web server started on port {PORT}.")
+
+    try:
+        await application.initialize()
+        await application.start()
+        await application.bot.set_webhook(url=webhook_url)
+        asyncio.create_task(auto_followup_worker(application.bot))
+        logger.info("Telegram Webhook set and auto-followup worker started successfully!")
+    except Exception as e:
+        logger.exception(f"Telegram startup warning: {e}")
+
+    await asyncio.Event().wait()
+
+if __name__ == "__main__":
+    asyncio.run(run_bot_and_server())
