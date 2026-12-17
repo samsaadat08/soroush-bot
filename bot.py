@@ -11,7 +11,6 @@ import libsql_client
 from telegram import (
     Update,
     ReplyKeyboardMarkup,
-    ReplyKeyboardRemove,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
 )
@@ -159,6 +158,28 @@ async def init_db():
             except Exception:
                 pass
 
+            # جدول رویکردهای درمانی (قابل توسعه با رویکردهای دستی کاربران)
+            await client.execute("""
+                CREATE TABLE IF NOT EXISTS approaches (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT UNIQUE NOT NULL
+                )
+            """)
+            for ap in [
+                "انسان‌گرا",
+                "وجودی",
+                "شناختی-رفتاری (CBT)",
+                "طرحواره‌درمانی",
+                "متمرکز بر هیجان (EFT)",
+                "روان‌پویشی کوتاه‌مدت",
+                "پذیرش و تعهد (ACT)",
+                "روانکاوی و تحلیلی",
+            ]:
+                try:
+                    await client.execute("INSERT OR IGNORE INTO approaches (name) VALUES (?)", [ap])
+                except Exception:
+                    pass
+
             await client.execute("""
                 CREATE TABLE IF NOT EXISTS user_journey (
                     user_id INTEGER PRIMARY KEY,
@@ -203,6 +224,37 @@ async def init_db():
     except Exception as e:
         logger.exception(f"Database init error (continuing startup): {e}")
 
+async def get_all_approaches(include_unsure: bool = True) -> list[str]:
+    defaults = [
+        "انسان‌گرا",
+        "وجودی",
+        "شناختی-رفتاری (CBT)",
+        "طرحواره‌درمانی",
+        "متمرکز بر هیجان (EFT)",
+        "روان‌پویشی کوتاه‌مدت",
+        "پذیرش و تعهد (ACT)",
+        "روانکاوی و تحلیلی",
+    ]
+    try:
+        async with get_db() as client:
+            rs = await client.execute("SELECT name FROM approaches ORDER BY id ASC")
+            items = [row[0] for row in rs.rows] if rs.rows else defaults
+    except Exception:
+        items = defaults
+    if include_unsure and "مطمئن نیستم / نمی‌دانم" not in items:
+        items.append("مطمئن نیستم / نمی‌دانم")
+    return items
+
+async def add_new_approach_to_db(name: str):
+    clean = name.strip()
+    if not clean or len(clean) < 2:
+        return
+    try:
+        async with get_db() as client:
+            await client.execute("INSERT OR IGNORE INTO approaches (name) VALUES (?)", [clean])
+    except Exception as e:
+        logger.error(f"Error adding new approach: {e}")
+
 async def track_step(user_id: int, step_name: str, role: str = "مراجع", status: str = "in_progress"):
     if not user_id or user_id == ADMIN_ID:
         return
@@ -230,7 +282,7 @@ async def track_step(user_id: int, step_name: str, role: str = "مراجع", sta
         logger.error(f"Error tracking user step: {e}")
 
 # ---------------------------------------------------------
-# ۴. تعریف مراحل گفتگو، لیست‌های استاندارد و کیبوردهای چندگزینه‌ای
+# ۴. تعریف مراحل گفتگو، لیست‌های استاندارد و کیبوردها
 # ---------------------------------------------------------
 (
     EXP_THERAPIST_NAME,
@@ -242,6 +294,7 @@ async def track_step(user_id: int, step_name: str, role: str = "مراجع", sta
     EXP_NEIGHBORHOOD,
     EXP_DOMAIN,
     EXP_APPROACH,
+    EXP_NEW_APPROACH,
     EXP_CONTENT,
     SEARCH_TYPE,
     SEARCH_QUERY,
@@ -255,11 +308,13 @@ async def track_step(user_id: int, step_name: str, role: str = "مراجع", sta
     TH_NEIGHBORHOOD,
     TH_DOMAIN,
     TH_APPROACH,
+    TH_NEW_APPROACH,
     TH_BIO,
     GUIDE_MENU,
-) = range(24)
+) = range(26)
 
 BACK_BTN = "🔙 بازگشت به منوی اصلی"
+PREV_BTN = "⬅️ مرحله قبل"
 CLIENT_ROLE_BTN = "👤 من مراجع هستم"
 THERAPIST_ROLE_BTN = "🩺 من درمانگر هستم"
 GUIDE_BTN = "🧭 راهنمای انتخاب آگاهانه درمانگر"
@@ -289,20 +344,13 @@ ALLOWED_DOMAINS = [
     "سایر حوزه‌ها",
 ]
 
-ALLOWED_APPROACHES = [
-    "انسان‌گرا",
-    "وجودی",
-    "شناختی-رفتاری (CBT)",
-    "طرحواره‌درمانی",
-    "متمرکز بر هیجان (EFT)",
-    "روان‌پویشی کوتاه‌مدت",
-    "پذیرش و تعهد (ACT)",
-    "روانکاوی و تحلیلی",
-    "مطمئن نیستم / نمی‌دانم",
-]
-
-def build_multiselect_keyboard(items: list[str], selected_indices: set[int], prefix: str) -> InlineKeyboardMarkup:
-    """ساخت کیبورد شیشه‌ای چندگزینه‌ای با تیک (⬜ / ✅) و دکمه تایید نهایی"""
+def build_multiselect_keyboard(
+    items: list[str],
+    selected_indices: set[int],
+    prefix: str,
+    allow_add_new: bool = False,
+    include_prev: bool = True,
+) -> InlineKeyboardMarkup:
     buttons = []
     row = []
     for idx, label in enumerate(items):
@@ -314,9 +362,15 @@ def build_multiselect_keyboard(items: list[str], selected_indices: set[int], pre
     if row:
         buttons.append(row)
 
+    if allow_add_new:
+        buttons.append([InlineKeyboardButton("➕ افزودن رویکرد جدید (دستی)", callback_data=f"{prefix}_add")])
+
     count = len(selected_indices)
     done_text = f"✅ تایید و ادامه ({count} مورد انتخاب شده)" if count > 0 else "✅ تایید و ادامه (حداقل یک مورد انتخاب کنید)"
     buttons.append([InlineKeyboardButton(done_text, callback_data=f"{prefix}_done")])
+
+    if include_prev:
+        buttons.append([InlineKeyboardButton(PREV_BTN, callback_data=f"{prefix}_prev")])
     return InlineKeyboardMarkup(buttons)
 
 START_ROLE_KEYBOARD = ReplyKeyboardMarkup(
@@ -372,7 +426,7 @@ NEIGHBORHOOD_KEYBOARD = ReplyKeyboardMarkup(
         ["فلسطین و ملک‌آباد", "هاشمیه", "کوهسنگی"],
         ["معلم و دانشجو", "قاسم‌آباد و الهیه"],
         ["سایر مناطق مشهد"],
-        [BACK_BTN],
+        [PREV_BTN, BACK_BTN],
     ],
     resize_keyboard=True,
 )
@@ -383,18 +437,6 @@ DOMAIN_KEYBOARD = ReplyKeyboardMarkup(
         ["خانواده درمانی", "کودک و نوجوان"],
         ["گروه درمانی", "مشاوره پیش از ازدواج"],
         ["تحصیلی و شغلی", "سایر حوزه‌ها"],
-        [BACK_BTN],
-    ],
-    resize_keyboard=True,
-)
-
-APPROACH_KEYBOARD = ReplyKeyboardMarkup(
-    [
-        ["انسان‌گرا", "وجودی"],
-        ["شناختی-رفتاری (CBT)", "طرحواره‌درمانی"],
-        ["متمرکز بر هیجان (EFT)", "روان‌پویشی کوتاه‌مدت"],
-        ["پذیرش و تعهد (ACT)", "روانکاوی و تحلیلی"],
-        ["مطمئن نیستم / نمی‌دانم"],
         [BACK_BTN],
     ],
     resize_keyboard=True,
@@ -422,16 +464,25 @@ async def get_approved_clinic_names() -> list[str]:
         logger.error(f"Error loading clinics: {e}")
         return []
 
-async def build_clinics_keyboard(include_add_new: bool = True) -> ReplyKeyboardMarkup:
+async def build_clinics_keyboard(include_add_new: bool = True, include_prev: bool = True) -> ReplyKeyboardMarkup:
     clinic_names = await get_approved_clinic_names()
     buttons = [clinic_names[i : i + 2] for i in range(0, len(clinic_names), 2)]
     if include_add_new:
         buttons.append(["➕ ثبت کلینیک جدید", "مطب شخصی / نامشخص"])
+    if include_prev:
+        buttons.append([PREV_BTN, BACK_BTN])
+    else:
+        buttons.append([BACK_BTN])
+    return ReplyKeyboardMarkup(buttons, resize_keyboard=True)
+
+async def build_search_approach_keyboard() -> ReplyKeyboardMarkup:
+    items = await get_all_approaches(include_unsure=True)
+    buttons = [items[i : i + 2] for i in range(0, len(items), 2)]
     buttons.append([BACK_BTN])
     return ReplyKeyboardMarkup(buttons, resize_keyboard=True)
 
 # ---------------------------------------------------------
-# ۵. شروع گفتگو، تفکیک نقش مراجع / درمانگر و راهنمای آموزشی (HTML)
+# ۵. شروع گفتگو، تفکیک نقش مراجع / درمانگر و راهنمای آموزشی
 # ---------------------------------------------------------
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.clear()
@@ -570,7 +621,7 @@ async def handle_guide_topic(update: Update, context: ContextTypes.DEFAULT_TYPE)
     return GUIDE_MENU
 
 # ---------------------------------------------------------
-# ۶. فرآیند ثبت تجربه توسط مراجع (با انتخاب چندگزینه‌ای حوزه و رویکرد)
+# ۶. فرآیند ثبت تجربه توسط مراجع (با «مرحله قبل» و «افزودن رویکرد جدید»)
 # ---------------------------------------------------------
 async def start_exp_submit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.clear()
@@ -598,7 +649,7 @@ async def exp_get_therapist(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     context.user_data["therapist_name"] = text
     await track_step(update.effective_user.id, "مراجع: ۲. انتخاب کلینیک", role="مراجع")
-    kb = await build_clinics_keyboard(include_add_new=True)
+    kb = await build_clinics_keyboard(include_add_new=True, include_prev=True)
     await update.message.reply_text(
         "📍 <b>گام ۲ از ۷ — محل برگزاری جلسات</b>\n\n"
         "🏥 کلینیک را از لیست زیر انتخاب کنید (اگر در لیست نیست، گزینه «➕ ثبت کلینیک جدید» را بزنید):",
@@ -611,13 +662,15 @@ async def exp_select_clinic(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     text = update.message.text.strip()
     if "بازگشت به منوی اصلی" in text:
         return await start(update, context)
+    if text == PREV_BTN:
+        return await start_exp_submit(update, context)
 
     if text == "➕ ثبت کلینیک جدید":
         context.user_data["is_new_clinic"] = True
         await track_step(update.effective_user.id, "مراجع: ۲-الف. نوشتن نام کلینیک جدید", role="مراجع")
         await update.message.reply_text(
             "🏥 نام کلینیک یا مرکز مشاوره جدید را بنویسید:",
-            reply_markup=ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True),
+            reply_markup=ReplyKeyboardMarkup([[PREV_BTN, BACK_BTN]], resize_keyboard=True),
         )
         return EXP_NEW_CLINIC_NAME
 
@@ -627,13 +680,13 @@ async def exp_select_clinic(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await track_step(update.effective_user.id, "مراجع: ۲-ب. نوشتن آدرس مطب شخصی", role="مراجع")
         await update.message.reply_text(
             "🗺 آدرس یا محدوده مطب شخصی را بنویسید (مثال: خیابان فلسطین، فلسطین ۶) یا دکمه رد کردن را بزنید:",
-            reply_markup=ReplyKeyboardMarkup([["⏭ رد کردن آدرس"], [BACK_BTN]], resize_keyboard=True),
+            reply_markup=ReplyKeyboardMarkup([["⏭ رد کردن آدرس"], [PREV_BTN, BACK_BTN]], resize_keyboard=True),
         )
         return EXP_NEW_CLINIC_ADDR
 
     approved_clinics = await get_approved_clinic_names()
     if text not in approved_clinics:
-        kb = await build_clinics_keyboard(include_add_new=True)
+        kb = await build_clinics_keyboard(include_add_new=True, include_prev=True)
         await update.message.reply_text(
             "⚠️ لطفاً نام کلینیک را از دکمه‌های زیر انتخاب کنید یا گزینه «➕ ثبت کلینیک جدید» را بزنید:"
             f"{SUPPORT_HINT}",
@@ -666,7 +719,7 @@ async def exp_select_clinic(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             "آیا این اطلاعات را تایید می‌کنید؟",
             parse_mode=ParseMode.HTML,
             reply_markup=ReplyKeyboardMarkup(
-                [["✅ بله، تایید اطلاعات"], ["✏️ اصلاح آدرس و تلفن"], [BACK_BTN]],
+                [["✅ بله، تایید اطلاعات"], ["✏️ اصلاح آدرس و تلفن"], [PREV_BTN, BACK_BTN]],
                 resize_keyboard=True,
             ),
         )
@@ -677,7 +730,7 @@ async def exp_select_clinic(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await update.message.reply_text(
             f"🗺 آدرس دقیق <b>{esc(text)}</b> را بنویسید (یا رد کردن را بزنید):",
             parse_mode=ParseMode.HTML,
-            reply_markup=ReplyKeyboardMarkup([["⏭ رد کردن آدرس"], [BACK_BTN]], resize_keyboard=True),
+            reply_markup=ReplyKeyboardMarkup([["⏭ رد کردن آدرس"], [PREV_BTN, BACK_BTN]], resize_keyboard=True),
         )
         return EXP_NEW_CLINIC_ADDR
 
@@ -685,12 +738,16 @@ async def exp_new_clinic_name(update: Update, context: ContextTypes.DEFAULT_TYPE
     text = update.message.text.strip()
     if "بازگشت به منوی اصلی" in text:
         return await start(update, context)
+    if text == PREV_BTN:
+        kb = await build_clinics_keyboard(include_add_new=True, include_prev=True)
+        await update.message.reply_text("🏥 کلینیک را انتخاب کنید:", reply_markup=kb)
+        return EXP_CLINIC_SELECT
     context.user_data["clinic_name"] = text
     await track_step(update.effective_user.id, "مراجع: ۲-د. نوشتن آدرس کلینیک", role="مراجع")
     await update.message.reply_text(
         f"🗺 آدرس کلینیک <b>{esc(text)}</b> را بنویسید:",
         parse_mode=ParseMode.HTML,
-        reply_markup=ReplyKeyboardMarkup([["⏭ رد کردن آدرس"], [BACK_BTN]], resize_keyboard=True),
+        reply_markup=ReplyKeyboardMarkup([["⏭ رد کردن آدرس"], [PREV_BTN, BACK_BTN]], resize_keyboard=True),
     )
     return EXP_NEW_CLINIC_ADDR
 
@@ -698,11 +755,15 @@ async def exp_new_clinic_addr(update: Update, context: ContextTypes.DEFAULT_TYPE
     text = update.message.text.strip()
     if "بازگشت به منوی اصلی" in text:
         return await start(update, context)
+    if text == PREV_BTN:
+        kb = await build_clinics_keyboard(include_add_new=True, include_prev=True)
+        await update.message.reply_text("🏥 کلینیک را انتخاب کنید:", reply_markup=kb)
+        return EXP_CLINIC_SELECT
     context.user_data["clinic_address"] = "ثبت نشده" if text == "⏭ رد کردن آدرس" else text
     await track_step(update.effective_user.id, "مراجع: ۲-ه. نوشتن تلفن کلینیک", role="مراجع")
     await update.message.reply_text(
         "☎️ شماره تلفن پذیرش یا نوبت‌دهی را بنویسید (یا دکمه رد کردن را بزنید):",
-        reply_markup=ReplyKeyboardMarkup([["⏭ رد کردن شماره تلفن"], [BACK_BTN]], resize_keyboard=True),
+        reply_markup=ReplyKeyboardMarkup([["⏭ رد کردن شماره تلفن"], [PREV_BTN, BACK_BTN]], resize_keyboard=True),
     )
     return EXP_NEW_CLINIC_PHONE
 
@@ -710,6 +771,12 @@ async def exp_new_clinic_phone(update: Update, context: ContextTypes.DEFAULT_TYP
     text = update.message.text.strip()
     if "بازگشت به منوی اصلی" in text:
         return await start(update, context)
+    if text == PREV_BTN:
+        await update.message.reply_text(
+            "🗺 آدرس کلینیک/مطب را بنویسید:",
+            reply_markup=ReplyKeyboardMarkup([["⏭ رد کردن آدرس"], [PREV_BTN, BACK_BTN]], resize_keyboard=True),
+        )
+        return EXP_NEW_CLINIC_ADDR
     context.user_data["clinic_phone"] = "ثبت نشده" if text == "⏭ رد کردن شماره تلفن" else text
     await track_step(update.effective_user.id, "مراجع: ۳. انتخاب محله", role="مراجع")
     await update.message.reply_text(
@@ -724,11 +791,15 @@ async def exp_confirm_clinic(update: Update, context: ContextTypes.DEFAULT_TYPE)
     text = update.message.text.strip()
     if "بازگشت به منوی اصلی" in text:
         return await start(update, context)
+    if text == PREV_BTN:
+        kb = await build_clinics_keyboard(include_add_new=True, include_prev=True)
+        await update.message.reply_text("🏥 کلینیک را انتخاب کنید:", reply_markup=kb)
+        return EXP_CLINIC_SELECT
     if text == "✏️ اصلاح آدرس و تلفن":
         context.user_data["is_new_clinic"] = True
         await update.message.reply_text(
             "🗺 آدرس جدید کلینیک را بنویسید:",
-            reply_markup=ReplyKeyboardMarkup([["⏭ رد کردن آدرس"], [BACK_BTN]], resize_keyboard=True),
+            reply_markup=ReplyKeyboardMarkup([["⏭ رد کردن آدرس"], [PREV_BTN, BACK_BTN]], resize_keyboard=True),
         )
         return EXP_NEW_CLINIC_ADDR
     await track_step(update.effective_user.id, "مراجع: ۳. انتخاب محله", role="مراجع")
@@ -744,6 +815,10 @@ async def exp_get_neighborhood(update: Update, context: ContextTypes.DEFAULT_TYP
     text = update.message.text.strip()
     if "بازگشت به منوی اصلی" in text:
         return await start(update, context)
+    if text == PREV_BTN:
+        kb = await build_clinics_keyboard(include_add_new=True, include_prev=True)
+        await update.message.reply_text("🏥 کلینیک را انتخاب کنید:", reply_markup=kb)
+        return EXP_CLINIC_SELECT
     if text not in ALLOWED_NEIGHBORHOODS:
         await update.message.reply_text(
             f"⚠️ لطفاً محله را فقط از دکمه‌های زیر انتخاب کنید:{SUPPORT_HINT}",
@@ -761,7 +836,7 @@ async def exp_get_neighborhood(update: Update, context: ContextTypes.DEFAULT_TYP
         "🎯 جلسات شما در چه حوزه‌هایی بوده است؟ می‌توانید <b>یک یا چند گزینه</b> را تیک بزنید و سپس دکمه «✅ تایید و ادامه» را بزنید:\n"
         "<i>(توجه: تشخیص دقیق مسئله نیازمند ارزیابی تخصصی در اتاق درمان است؛ اینجا فقط موضوع کلی جلسات را انتخاب کنید)</i>",
         parse_mode=ParseMode.HTML,
-        reply_markup=build_multiselect_keyboard(ALLOWED_DOMAINS, set(), "expdom"),
+        reply_markup=build_multiselect_keyboard(ALLOWED_DOMAINS, set(), "expdom", include_prev=True),
     )
     return EXP_DOMAIN
 
@@ -769,15 +844,21 @@ async def exp_domain_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     query = update.callback_query
     sel: set = context.user_data.setdefault("exp_domains_sel", set())
 
+    if query.data == "expdom_prev":
+        await query.answer()
+        await query.message.reply_text(
+            "📍 <b>گام ۳ از ۷ — محدوده جغرافیایی</b>\n\nمحله را مجدداً انتخاب کنید:",
+            parse_mode=ParseMode.HTML,
+            reply_markup=NEIGHBORHOOD_KEYBOARD,
+        )
+        return EXP_NEIGHBORHOOD
+
     if query.data.startswith("expdom_tog_"):
         idx = int(query.data.split("_")[2])
-        if idx in sel:
-            sel.remove(idx)
-        else:
-            sel.add(idx)
+        sel.remove(idx) if idx in sel else sel.add(idx)
         await query.answer()
         await query.edit_message_reply_markup(
-            reply_markup=build_multiselect_keyboard(ALLOWED_DOMAINS, sel, "expdom")
+            reply_markup=build_multiselect_keyboard(ALLOWED_DOMAINS, sel, "expdom", include_prev=True)
         )
         return EXP_DOMAIN
 
@@ -788,6 +869,8 @@ async def exp_domain_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     await query.answer()
     chosen_domains = "، ".join(ALLOWED_DOMAINS[i] for i in sorted(sel))
     context.user_data["therapy_domain"] = chosen_domains
+    approaches_list = await get_all_approaches(include_unsure=True)
+    context.user_data["exp_approaches_list"] = approaches_list
     context.user_data["exp_approaches_sel"] = set()
     await track_step(update.effective_user.id, "مراجع: ۵. انتخاب رویکرد", role="مراجع")
 
@@ -797,25 +880,41 @@ async def exp_domain_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     )
     await query.message.reply_text(
         "📍 <b>گام ۵ از ۷ — رویکرد درمانی (امکان انتخاب چند گزینه)</b>\n\n"
-        "🧠 اگر رویکرد یا رویکردهای درمانگر را می‌دانید انتخاب کنید (می‌توانید چند گزینه را تیک بزنید یا گزینه «مطمئن نیستم / نمی‌دانم» را بزنید):",
+        "🧠 رویکرد یا رویکردهای درمانگر را تیک بزنید (اگر رویکرد مورد نظرتان در لیست نیست، دکمه <b>«➕ افزودن رویکرد جدید»</b> را بزنید):",
         parse_mode=ParseMode.HTML,
-        reply_markup=build_multiselect_keyboard(ALLOWED_APPROACHES, set(), "expapp"),
+        reply_markup=build_multiselect_keyboard(approaches_list, set(), "expapp", allow_add_new=True, include_prev=True),
     )
     return EXP_APPROACH
 
 async def exp_approach_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     query = update.callback_query
     sel: set = context.user_data.setdefault("exp_approaches_sel", set())
+    approaches_list = context.user_data.get("exp_approaches_list") or await get_all_approaches(include_unsure=True)
+
+    if query.data == "expapp_prev":
+        await query.answer()
+        dom_sel = context.user_data.get("exp_domains_sel", set())
+        await query.message.reply_text(
+            "📍 <b>گام ۴ از ۷ — حوزه جلسات</b>\n\nحوزه‌ها را اصلاح و تایید کنید:",
+            parse_mode=ParseMode.HTML,
+            reply_markup=build_multiselect_keyboard(ALLOWED_DOMAINS, dom_sel, "expdom", include_prev=True),
+        )
+        return EXP_DOMAIN
+
+    if query.data == "expapp_add":
+        await query.answer()
+        await query.message.reply_text(
+            "✍️ نام رویکرد درمانی مورد نظر خود را بنویسید (به لیست گزینه‌ها هم اضافه می‌شود):",
+            reply_markup=ReplyKeyboardMarkup([[PREV_BTN, BACK_BTN]], resize_keyboard=True),
+        )
+        return EXP_NEW_APPROACH
 
     if query.data.startswith("expapp_tog_"):
         idx = int(query.data.split("_")[2])
-        if idx in sel:
-            sel.remove(idx)
-        else:
-            sel.add(idx)
+        sel.remove(idx) if idx in sel else sel.add(idx)
         await query.answer()
         await query.edit_message_reply_markup(
-            reply_markup=build_multiselect_keyboard(ALLOWED_APPROACHES, sel, "expapp")
+            reply_markup=build_multiselect_keyboard(approaches_list, sel, "expapp", allow_add_new=True, include_prev=True)
         )
         return EXP_APPROACH
 
@@ -824,7 +923,7 @@ async def exp_approach_callback(update: Update, context: ContextTypes.DEFAULT_TY
         return EXP_APPROACH
 
     await query.answer()
-    chosen_approaches = "، ".join(ALLOWED_APPROACHES[i] for i in sorted(sel))
+    chosen_approaches = "، ".join(approaches_list[i] for i in sorted(sel) if i < len(approaches_list))
     context.user_data["approach"] = chosen_approaches
     await track_step(update.effective_user.id, "مراجع: ۶. ارسال متن یا ویس تجربه", role="مراجع")
 
@@ -835,12 +934,33 @@ async def exp_approach_callback(update: Update, context: ContextTypes.DEFAULT_TY
     await query.message.reply_text(
         "📍 <b>گام ۶ از ۷ — شرح تجربه شما (متنی یا صوتی)</b>\n\n"
         "📝 تجربه مثبت و سازنده خود را از جلسات بنویسید <b>یا یک پیام صوتی (Voice) ضبط و ارسال کنید</b>.\n"
-        "🔒 هویت و آیدی شما کاملاً ناشناس می‌ماند و در هیچ بخشی نمایش داده نمی‌شود:"
+        "🔒 هویت و آیدی شما کاملاً ناشناس می‌ماند:"
         f"{SUPPORT_HINT}",
         parse_mode=ParseMode.HTML,
-        reply_markup=ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True),
+        reply_markup=ReplyKeyboardMarkup([[PREV_BTN, BACK_BTN]], resize_keyboard=True),
     )
     return EXP_CONTENT
+
+async def exp_add_new_approach_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    text = update.message.text.strip()
+    if "بازگشت به منوی اصلی" in text:
+        return await start(update, context)
+
+    approaches_list = context.user_data.get("exp_approaches_list") or await get_all_approaches(include_unsure=True)
+    sel: set = context.user_data.setdefault("exp_approaches_sel", set())
+
+    if text != PREV_BTN and len(text) >= 2:
+        await add_new_approach_to_db(text)
+        approaches_list = await get_all_approaches(include_unsure=True)
+        context.user_data["exp_approaches_list"] = approaches_list
+        if text in approaches_list:
+            sel.add(approaches_list.index(text))
+
+    await update.message.reply_text(
+        "🧠 لیست رویکردها به‌روز شد! موارد دلخواه را تیک بزنید و سپس «✅ تایید و ادامه» را بزنید:",
+        reply_markup=build_multiselect_keyboard(approaches_list, sel, "expapp", allow_add_new=True, include_prev=True),
+    )
+    return EXP_APPROACH
 
 async def exp_save_content(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     voice_id = None
@@ -853,6 +973,15 @@ async def exp_save_content(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         exp_text = update.message.text.strip()
         if "بازگشت به منوی اصلی" in exp_text:
             return await start(update, context)
+        if exp_text == PREV_BTN:
+            approaches_list = context.user_data.get("exp_approaches_list") or await get_all_approaches(include_unsure=True)
+            sel = context.user_data.get("exp_approaches_sel", set())
+            await update.message.reply_text(
+                "📍 <b>گام ۵ از ۷ — رویکرد درمانی</b>\n\nرویکردها را اصلاح و تایید کنید:",
+                parse_mode=ParseMode.HTML,
+                reply_markup=build_multiselect_keyboard(approaches_list, sel, "expapp", allow_add_new=True, include_prev=True),
+            )
+            return EXP_APPROACH
     else:
         await update.message.reply_text(
             f"⚠️ لطفاً تجربه خود را به صورت متن بنویسید یا یک پیام صوتی (Voice) ارسال کنید:{SUPPORT_HINT}",
@@ -965,7 +1094,7 @@ async def exp_save_content(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     return ConversationHandler.END
 
 # ---------------------------------------------------------
-# ۷. فرآیند ثبت‌نام درمانگران مشهد (با انتخاب چندگزینه‌ای حوزه و رویکرد)
+# ۷. فرآیند ثبت‌نام درمانگران مشهد (با «مرحله قبل» و «افزودن رویکرد جدید»)
 # ---------------------------------------------------------
 async def start_therapist_reg(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.clear()
@@ -997,7 +1126,7 @@ async def th_get_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
         "🪪 لطفاً کد عضویت و پروانه اشتغال خود در سازمان نظام روانشناسی را وارد کنید (مثال: 61126):"
         f"{SUPPORT_HINT}",
         parse_mode=ParseMode.HTML,
-        reply_markup=ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True),
+        reply_markup=ReplyKeyboardMarkup([[PREV_BTN, BACK_BTN]], resize_keyboard=True),
     )
     return TH_LICENSE
 
@@ -1005,9 +1134,11 @@ async def th_get_license(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     text = update.message.text.strip()
     if "بازگشت به منوی اصلی" in text:
         return await start(update, context)
+    if text == PREV_BTN:
+        return await start_therapist_reg(update, context)
     context.user_data["th_license"] = text
     await track_step(update.effective_user.id, "درمانگر: ۳. انتخاب کلینیک", role="درمانگر")
-    kb = await build_clinics_keyboard(include_add_new=True)
+    kb = await build_clinics_keyboard(include_add_new=True, include_prev=True)
     await update.message.reply_text(
         "🩺 <b>گام ۳ از ۸ — کلینیک یا مرکز مشاوره</b>\n\n"
         "🏥 کلینیک محل فعالیت خود در مشهد را انتخاب کنید (یا «➕ ثبت کلینیک جدید» را بزنید):",
@@ -1020,13 +1151,19 @@ async def th_select_clinic(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     text = update.message.text.strip()
     if "بازگشت به منوی اصلی" in text:
         return await start(update, context)
+    if text == PREV_BTN:
+        await update.message.reply_text(
+            "🪪 کد نظام روانشناسی خود را مجدداً وارد کنید:",
+            reply_markup=ReplyKeyboardMarkup([[PREV_BTN, BACK_BTN]], resize_keyboard=True),
+        )
+        return TH_LICENSE
 
     if text == "➕ ثبت کلینیک جدید":
         context.user_data["is_new_clinic"] = True
         await track_step(update.effective_user.id, "درمانگر: ۳-الف. نام کلینیک جدید", role="درمانگر")
         await update.message.reply_text(
             "🏥 نام کلینیک یا مرکز مشاوره جدید را بنویسید:",
-            reply_markup=ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True),
+            reply_markup=ReplyKeyboardMarkup([[PREV_BTN, BACK_BTN]], resize_keyboard=True),
         )
         return TH_NEW_CLINIC_NAME
 
@@ -1036,13 +1173,13 @@ async def th_select_clinic(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await track_step(update.effective_user.id, "درمانگر: ۳-ب. آدرس مطب شخصی", role="درمانگر")
         await update.message.reply_text(
             "🗺 آدرس دقیق مطب شخصی خود در مشهد را بنویسید:",
-            reply_markup=ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True),
+            reply_markup=ReplyKeyboardMarkup([[PREV_BTN, BACK_BTN]], resize_keyboard=True),
         )
         return TH_NEW_CLINIC_ADDR
 
     approved_clinics = await get_approved_clinic_names()
     if text not in approved_clinics:
-        kb = await build_clinics_keyboard(include_add_new=True)
+        kb = await build_clinics_keyboard(include_add_new=True, include_prev=True)
         await update.message.reply_text(
             f"⚠️ لطفاً کلینیک را از دکمه‌های زیر انتخاب کنید:{SUPPORT_HINT}",
             parse_mode=ParseMode.HTML,
@@ -1070,7 +1207,7 @@ async def th_select_clinic(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             "آیا این اطلاعات صحیح است؟",
             parse_mode=ParseMode.HTML,
             reply_markup=ReplyKeyboardMarkup(
-                [["✅ بله، تایید اطلاعات"], ["✏️ اصلاح آدرس و تلفن"], [BACK_BTN]],
+                [["✅ بله، تایید اطلاعات"], ["✏️ اصلاح آدرس و تلفن"], [PREV_BTN, BACK_BTN]],
                 resize_keyboard=True,
             ),
         )
@@ -1080,7 +1217,7 @@ async def th_select_clinic(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await update.message.reply_text(
             f"🗺 آدرس دقیق <b>{esc(text)}</b> را وارد کنید:",
             parse_mode=ParseMode.HTML,
-            reply_markup=ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True),
+            reply_markup=ReplyKeyboardMarkup([[PREV_BTN, BACK_BTN]], resize_keyboard=True),
         )
         return TH_NEW_CLINIC_ADDR
 
@@ -1088,11 +1225,15 @@ async def th_new_clinic_name(update: Update, context: ContextTypes.DEFAULT_TYPE)
     text = update.message.text.strip()
     if "بازگشت به منوی اصلی" in text:
         return await start(update, context)
+    if text == PREV_BTN:
+        kb = await build_clinics_keyboard(include_add_new=True, include_prev=True)
+        await update.message.reply_text("🏥 کلینیک را انتخاب کنید:", reply_markup=kb)
+        return TH_CLINIC_SELECT
     context.user_data["clinic_name"] = text
     await update.message.reply_text(
         f"🗺 آدرس دقیق <b>{esc(text)}</b> در مشهد را بنویسید:",
         parse_mode=ParseMode.HTML,
-        reply_markup=ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True),
+        reply_markup=ReplyKeyboardMarkup([[PREV_BTN, BACK_BTN]], resize_keyboard=True),
     )
     return TH_NEW_CLINIC_ADDR
 
@@ -1100,10 +1241,14 @@ async def th_new_clinic_addr(update: Update, context: ContextTypes.DEFAULT_TYPE)
     text = update.message.text.strip()
     if "بازگشت به منوی اصلی" in text:
         return await start(update, context)
+    if text == PREV_BTN:
+        kb = await build_clinics_keyboard(include_add_new=True, include_prev=True)
+        await update.message.reply_text("🏥 کلینیک را انتخاب کنید:", reply_markup=kb)
+        return TH_CLINIC_SELECT
     context.user_data["clinic_address"] = text
     await update.message.reply_text(
         "☎️ شماره تلفن پذیرش یا نوبت‌دهی کلینیک/مطب را وارد کنید:",
-        reply_markup=ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True),
+        reply_markup=ReplyKeyboardMarkup([[PREV_BTN, BACK_BTN]], resize_keyboard=True),
     )
     return TH_NEW_CLINIC_PHONE
 
@@ -1111,6 +1256,12 @@ async def th_new_clinic_phone(update: Update, context: ContextTypes.DEFAULT_TYPE
     text = update.message.text.strip()
     if "بازگشت به منوی اصلی" in text:
         return await start(update, context)
+    if text == PREV_BTN:
+        await update.message.reply_text(
+            "🗺 آدرس دقیق کلینیک/مطب را بنویسید:",
+            reply_markup=ReplyKeyboardMarkup([[PREV_BTN, BACK_BTN]], resize_keyboard=True),
+        )
+        return TH_NEW_CLINIC_ADDR
     context.user_data["clinic_phone"] = text
     await track_step(update.effective_user.id, "درمانگر: ۴. انتخاب محله", role="درمانگر")
     await update.message.reply_text(
@@ -1125,11 +1276,15 @@ async def th_confirm_clinic(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     text = update.message.text.strip()
     if "بازگشت به منوی اصلی" in text:
         return await start(update, context)
+    if text == PREV_BTN:
+        kb = await build_clinics_keyboard(include_add_new=True, include_prev=True)
+        await update.message.reply_text("🏥 کلینیک را انتخاب کنید:", reply_markup=kb)
+        return TH_CLINIC_SELECT
     if text == "✏️ اصلاح آدرس و تلفن":
         context.user_data["is_new_clinic"] = True
         await update.message.reply_text(
             "🗺 آدرس دقیق کلینیک را بنویسید:",
-            reply_markup=ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True),
+            reply_markup=ReplyKeyboardMarkup([[PREV_BTN, BACK_BTN]], resize_keyboard=True),
         )
         return TH_NEW_CLINIC_ADDR
     await track_step(update.effective_user.id, "درمانگر: ۴. انتخاب محله", role="درمانگر")
@@ -1145,6 +1300,10 @@ async def th_get_neighborhood(update: Update, context: ContextTypes.DEFAULT_TYPE
     text = update.message.text.strip()
     if "بازگشت به منوی اصلی" in text:
         return await start(update, context)
+    if text == PREV_BTN:
+        kb = await build_clinics_keyboard(include_add_new=True, include_prev=True)
+        await update.message.reply_text("🏥 کلینیک را انتخاب کنید:", reply_markup=kb)
+        return TH_CLINIC_SELECT
     if text not in ALLOWED_NEIGHBORHOODS:
         await update.message.reply_text(
             f"⚠️ لطفاً محله را از دکمه‌های زیر انتخاب کنید:{SUPPORT_HINT}",
@@ -1161,7 +1320,7 @@ async def th_get_neighborhood(update: Update, context: ContextTypes.DEFAULT_TYPE
         "🩺 <b>گام ۵ از ۸ — حوزه‌های تخصصی (امکان انتخاب چند گزینه)</b>\n\n"
         "🎯 حوزه‌های تخصصی فعالیت درمانی خود را انتخاب کنید (می‌توانید چند گزینه را تیک بزنید و سپس دکمه «✅ تایید و ادامه» را بزنید):",
         parse_mode=ParseMode.HTML,
-        reply_markup=build_multiselect_keyboard(ALLOWED_DOMAINS, set(), "thdom"),
+        reply_markup=build_multiselect_keyboard(ALLOWED_DOMAINS, set(), "thdom", include_prev=True),
     )
     return TH_DOMAIN
 
@@ -1169,15 +1328,21 @@ async def th_domain_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     query = update.callback_query
     sel: set = context.user_data.setdefault("th_domains_sel", set())
 
+    if query.data == "thdom_prev":
+        await query.answer()
+        await query.message.reply_text(
+            "🩺 <b>گام ۴ از ۸ — محدوده جغرافیایی</b>\n\nمحله را مجدداً انتخاب کنید:",
+            parse_mode=ParseMode.HTML,
+            reply_markup=NEIGHBORHOOD_KEYBOARD,
+        )
+        return TH_NEIGHBORHOOD
+
     if query.data.startswith("thdom_tog_"):
         idx = int(query.data.split("_")[2])
-        if idx in sel:
-            sel.remove(idx)
-        else:
-            sel.add(idx)
+        sel.remove(idx) if idx in sel else sel.add(idx)
         await query.answer()
         await query.edit_message_reply_markup(
-            reply_markup=build_multiselect_keyboard(ALLOWED_DOMAINS, sel, "thdom")
+            reply_markup=build_multiselect_keyboard(ALLOWED_DOMAINS, sel, "thdom", include_prev=True)
         )
         return TH_DOMAIN
 
@@ -1188,6 +1353,8 @@ async def th_domain_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     await query.answer()
     chosen_domains = "، ".join(ALLOWED_DOMAINS[i] for i in sorted(sel))
     context.user_data["therapy_domain"] = chosen_domains
+    approaches_list = await get_all_approaches(include_unsure=False)
+    context.user_data["th_approaches_list"] = approaches_list
     context.user_data["th_approaches_sel"] = set()
     await track_step(update.effective_user.id, "درمانگر: ۶. رویکرد درمانی", role="درمانگر")
 
@@ -1197,26 +1364,41 @@ async def th_domain_callback(update: Update, context: ContextTypes.DEFAULT_TYPE)
     )
     await query.message.reply_text(
         "🩺 <b>گام ۶ از ۸ — رویکردهای درمانی (امکان انتخاب چند گزینه)</b>\n\n"
-        "🧠 رویکردهای درمانی خود را انتخاب کنید (می‌توانید چند رویکرد را تیک بزنید و سپس دکمه «✅ تایید و ادامه» را بزنید):",
+        "🧠 رویکردهای درمانی خود را تیک بزنید (اگر رویکرد شما در لیست نیست، دکمه <b>«➕ افزودن رویکرد جدید»</b> را بزنید):",
         parse_mode=ParseMode.HTML,
-        reply_markup=build_multiselect_keyboard(ALLOWED_APPROACHES[:-1], set(), "thapp"),
+        reply_markup=build_multiselect_keyboard(approaches_list, set(), "thapp", allow_add_new=True, include_prev=True),
     )
     return TH_APPROACH
 
 async def th_approach_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     query = update.callback_query
     sel: set = context.user_data.setdefault("th_approaches_sel", set())
-    therapist_approaches = ALLOWED_APPROACHES[:-1]
+    approaches_list = context.user_data.get("th_approaches_list") or await get_all_approaches(include_unsure=False)
+
+    if query.data == "thapp_prev":
+        await query.answer()
+        dom_sel = context.user_data.get("th_domains_sel", set())
+        await query.message.reply_text(
+            "🩺 <b>گام ۵ از ۸ — حوزه‌های تخصصی</b>\n\nحوزه‌ها را اصلاح و تایید کنید:",
+            parse_mode=ParseMode.HTML,
+            reply_markup=build_multiselect_keyboard(ALLOWED_DOMAINS, dom_sel, "thdom", include_prev=True),
+        )
+        return TH_DOMAIN
+
+    if query.data == "thapp_add":
+        await query.answer()
+        await query.message.reply_text(
+            "✍️ نام رویکرد درمانی خود را بنویسید (به لیست گزینه‌ها هم اضافه می‌شود):",
+            reply_markup=ReplyKeyboardMarkup([[PREV_BTN, BACK_BTN]], resize_keyboard=True),
+        )
+        return TH_NEW_APPROACH
 
     if query.data.startswith("thapp_tog_"):
         idx = int(query.data.split("_")[2])
-        if idx in sel:
-            sel.remove(idx)
-        else:
-            sel.add(idx)
+        sel.remove(idx) if idx in sel else sel.add(idx)
         await query.answer()
         await query.edit_message_reply_markup(
-            reply_markup=build_multiselect_keyboard(therapist_approaches, sel, "thapp")
+            reply_markup=build_multiselect_keyboard(approaches_list, sel, "thapp", allow_add_new=True, include_prev=True)
         )
         return TH_APPROACH
 
@@ -1225,7 +1407,7 @@ async def th_approach_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         return TH_APPROACH
 
     await query.answer()
-    chosen_approaches = "، ".join(therapist_approaches[i] for i in sorted(sel))
+    chosen_approaches = "، ".join(approaches_list[i] for i in sorted(sel) if i < len(approaches_list))
     context.user_data["approach"] = chosen_approaches
     await track_step(update.effective_user.id, "درمانگر: ۷. معرفی کوتاه و سوابق", role="درمانگر")
 
@@ -1238,14 +1420,44 @@ async def th_approach_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         "📝 لطفاً در چند خط کوتاه، تحصیلات، دوره‌های تخصصی و محورهای کاری خود را برای نمایش به مراجعان بنویسید:"
         f"{SUPPORT_HINT}",
         parse_mode=ParseMode.HTML,
-        reply_markup=ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True),
+        reply_markup=ReplyKeyboardMarkup([[PREV_BTN, BACK_BTN]], resize_keyboard=True),
     )
     return TH_BIO
+
+async def th_add_new_approach_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    text = update.message.text.strip()
+    if "بازگشت به منوی اصلی" in text:
+        return await start(update, context)
+
+    approaches_list = context.user_data.get("th_approaches_list") or await get_all_approaches(include_unsure=False)
+    sel: set = context.user_data.setdefault("th_approaches_sel", set())
+
+    if text != PREV_BTN and len(text) >= 2:
+        await add_new_approach_to_db(text)
+        approaches_list = await get_all_approaches(include_unsure=False)
+        context.user_data["th_approaches_list"] = approaches_list
+        if text in approaches_list:
+            sel.add(approaches_list.index(text))
+
+    await update.message.reply_text(
+        "🧠 لیست رویکردها به‌روز شد! موارد دلخواه را تیک بزنید و سپس «✅ تایید و ادامه» را بزنید:",
+        reply_markup=build_multiselect_keyboard(approaches_list, sel, "thapp", allow_add_new=True, include_prev=True),
+    )
+    return TH_APPROACH
 
 async def th_save_profile(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     bio_text = update.message.text.strip()
     if "بازگشت به منوی اصلی" in bio_text:
         return await start(update, context)
+    if bio_text == PREV_BTN:
+        approaches_list = context.user_data.get("th_approaches_list") or await get_all_approaches(include_unsure=False)
+        sel = context.user_data.get("th_approaches_sel", set())
+        await update.message.reply_text(
+            "🩺 <b>گام ۶ از ۸ — رویکردهای درمانی</b>\n\nرویکردها را اصلاح و تایید کنید:",
+            parse_mode=ParseMode.HTML,
+            reply_markup=build_multiselect_keyboard(approaches_list, sel, "thapp", allow_add_new=True, include_prev=True),
+        )
+        return TH_APPROACH
 
     data = context.user_data
     clinic_name = data.get("clinic_name", "نامشخص")
@@ -1338,7 +1550,7 @@ async def th_save_profile(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     return ConversationHandler.END
 
 # ---------------------------------------------------------
-# ۸. فرآیند جستجوی خلوت (ابتدا فقط نام و تجربه + دکمه مشاهده جزئیات کامل)
+# ۸. فرآیند جستجوی خلوت (با پشتیبانی از رویکردهای اضافه‌شده دستی)
 # ---------------------------------------------------------
 async def start_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     await update.message.reply_text(
@@ -1363,12 +1575,13 @@ async def select_search_type(update: Update, context: ContextTypes.DEFAULT_TYPE)
             reply_markup=ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True),
         )
     elif choice == "🏥 جستجو با کلینیک":
-        kb = await build_clinics_keyboard(include_add_new=False)
+        kb = await build_clinics_keyboard(include_add_new=False, include_prev=False)
         await update.message.reply_text("🏥 کلینیک مورد نظر را انتخاب کنید:", reply_markup=kb)
     elif choice == "🎯 جستجو با حوزه درمان":
         await update.message.reply_text("🎯 حوزه درمان مورد نظر را انتخاب کنید:", reply_markup=DOMAIN_KEYBOARD)
     elif choice == "🧠 جستجو با رویکرد":
-        await update.message.reply_text("🧠 رویکرد درمانی مورد نظر را انتخاب کنید:", reply_markup=APPROACH_KEYBOARD)
+        kb = await build_search_approach_keyboard()
+        await update.message.reply_text("🧠 رویکرد درمانی مورد نظر را انتخاب کنید:", reply_markup=kb)
     elif choice == "📍 جستجو با محله":
         await update.message.reply_text("📍 محله مورد نظر را انتخاب کنید:", reply_markup=NEIGHBORHOOD_KEYBOARD)
     else:
@@ -1380,6 +1593,8 @@ async def perform_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     text = update.message.text.strip()
     if "بازگشت به منوی اصلی" in text:
         return await start(update, context)
+    if text == PREV_BTN:
+        return await start_search(update, context)
 
     mode = context.user_data.get("search_mode", "")
     col_map = {
@@ -1685,250 +1900,4 @@ async def show_funnel_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 # ---------------------------------------------------------
 # ۱۰. پنل مدیریت، تایید تجربه‌ها و درمانگران + فایل پشتیبان (Backup)
-# ---------------------------------------------------------
-async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_user.id != ADMIN_ID:
-        return
-
-    async with get_db() as client:
-        exp_rs = await client.execute(
-            """
-            SELECT id, therapist_name, clinic_name, clinic_address, clinic_phone,
-                   neighborhood, therapy_domain, approach, experience_text, voice_file_id
-            FROM experiences WHERE status = 'pending'
-            """
-        )
-        pending_exps = exp_rs.rows
-
-        th_rs = await client.execute(
-            """
-            SELECT id, full_name, license_number, clinic_name, clinic_address, clinic_phone,
-                   neighborhood, therapy_domain, approach, bio
-            FROM therapists WHERE status = 'pending'
-            """
-        )
-        pending_ths = th_rs.rows
-
-    if not pending_exps and not pending_ths:
-        await update.message.reply_text(
-            "🎉 هیچ تجربه یا پروفایل درمانگری در صف انتظار نیست!",
-            reply_markup=ADMIN_START_KEYBOARD,
-        )
-        return
-
-    for item in pending_exps:
-        msg = f"""⏳ <b>تجربه مراجع در انتظار تایید (کد #{item[0]})</b>
-
-👤 درمانگر: {esc(item[1])}
-🏥 کلینیک: {esc(item[2])}
-🗺 آدرس: {esc(item[3])} | ☎️ تلفن: {esc(item[4])}
-📍 محله: {esc(item[5])}
-🎯 حوزه‌ها: {esc(item[6])}
-🧠 رویکردها: {esc(item[7])}
-📝 متن: {esc(item[8])}"""
-        kb = InlineKeyboardMarkup([
-            [
-                InlineKeyboardButton("✅ تایید و انتشار", callback_data=f"exp_approve_{item[0]}"),
-                InlineKeyboardButton("❌ رد کردن", callback_data=f"exp_reject_{item[0]}"),
-            ]
-        ])
-        if item[9]:
-            await update.message.reply_voice(voice=item[9], caption=msg[:1024], parse_mode=ParseMode.HTML, reply_markup=kb)
-        else:
-            await update.message.reply_text(msg, parse_mode=ParseMode.HTML, reply_markup=kb)
-
-    for th in pending_ths:
-        msg = f"""⏳ <b>پروفایل درمانگر در انتظار تایید (کد #{th[0]})</b>
-
-🩺 درمانگر: {esc(th[1])} (کد نظام: <code>{esc(th[2])}</code>)
-🏥 کلینیک: {esc(th[3])}
-🗺 آدرس: {esc(th[4])} | ☎️ تلفن: {esc(th[5])}
-📍 محله: {esc(th[6])}
-🎯 حوزه‌ها: {esc(th[7])}
-🧠 رویکردها: {esc(th[8])}
-📋 سوابق: {esc(th[9])}"""
-        kb = InlineKeyboardMarkup([
-            [
-                InlineKeyboardButton("✅ تایید پروفایل درمانگر", callback_data=f"th_approve_{th[0]}"),
-                InlineKeyboardButton("❌ رد کردن", callback_data=f"th_reject_{th[0]}"),
-            ]
-        ])
-        await update.message.reply_text(msg, parse_mode=ParseMode.HTML, reply_markup=kb)
-
-async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
-    await query.answer()
-
-    if update.effective_user.id != ADMIN_ID:
-        return
-
-    kind, action, item_id = query.data.split("_")
-    current_html = query.message.caption_html or query.message.text_html or esc(query.message.caption or query.message.text or "")
-
-    async with get_db() as client:
-        if kind == "exp":
-            if action == "approve":
-                rs = await client.execute("SELECT clinic_name FROM experiences WHERE id = ?", [item_id])
-                if rs.rows and rs.rows[0][0]:
-                    await client.execute("UPDATE clinics SET status = 'approved' WHERE name = ?", [rs.rows[0][0]])
-                await client.execute("UPDATE experiences SET status = 'approved' WHERE id = ?", [item_id])
-                out = f"{current_html}\n\n✅ <b>تجربه تایید و منتشر شد.</b>"
-            else:
-                await client.execute("UPDATE experiences SET status = 'rejected' WHERE id = ?", [item_id])
-                out = f"{current_html}\n\n❌ <b>تجربه رد شد.</b>"
-        else:
-            if action == "approve":
-                rs = await client.execute("SELECT clinic_name FROM therapists WHERE id = ?", [item_id])
-                if rs.rows and rs.rows[0][0]:
-                    await client.execute("UPDATE clinics SET status = 'approved' WHERE name = ?", [rs.rows[0][0]])
-                await client.execute("UPDATE therapists SET status = 'approved' WHERE id = ?", [item_id])
-                out = f"{current_html}\n\n✅ <b>پروفایل درمانگر تایید و منتشر شد.</b>"
-            else:
-                await client.execute("UPDATE therapists SET status = 'rejected' WHERE id = ?", [item_id])
-                out = f"{current_html}\n\n❌ <b>پروفایل درمانگر رد شد.</b>"
-
-    if query.message.voice:
-        await query.edit_message_caption(caption=out[:1024], parse_mode=ParseMode.HTML)
-    else:
-        await query.edit_message_text(text=out, parse_mode=ParseMode.HTML)
-
-async def export_backup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_user.id != ADMIN_ID:
-        return
-
-    try:
-        async with get_db() as client:
-            exp_rs = await client.execute("SELECT * FROM experiences ORDER BY id ASC")
-            th_rs = await client.execute("SELECT * FROM therapists ORDER BY id ASC")
-            clinics_rs = await client.execute("SELECT * FROM clinics ORDER BY id ASC")
-
-        backup_data = {
-            "exported_at": datetime.now(timezone.utc).isoformat(),
-            "experiences": [list(r) for r in exp_rs.rows],
-            "therapists": [list(r) for r in th_rs.rows],
-            "clinics": [list(r) for r in clinics_rs.rows],
-        }
-
-        json_bytes = json.dumps(backup_data, ensure_ascii=False, indent=2).encode("utf-8")
-        bio = io.BytesIO(json_bytes)
-        bio.name = f"soroush_full_backup_{datetime.now().strftime('%Y%m%d_%H%M')}.json"
-
-        await update.message.reply_document(
-            document=bio,
-            caption=f"📦 فایل پشتیبان کامل سروش\n✅ تجربه‌ها: {len(exp_rs.rows)} | درمانگران: {len(th_rs.rows)} | کلینیک‌ها: {len(clinics_rs.rows)}",
-            reply_markup=ADMIN_START_KEYBOARD,
-        )
-    except Exception as e:
-        logger.error(f"Backup export error: {e}")
-        await update.message.reply_text("⚠️ خطا در تهیه فایل پشتیبان.")
-
-# ---------------------------------------------------------
-# ۱۱. اجرای هم‌زمان وب‌سرور، Webhook تلگرام و تسک پیگیری خودکار
-# ---------------------------------------------------------
-async def health_check(request):
-    return web.Response(text="Soroush Bot is running!", status=200)
-
-async def run_bot_and_server() -> None:
-    logger.info("Starting Soroush Bot initialization...")
-    await init_db()
-
-    if not BOT_TOKEN:
-        logger.error("BOT_TOKEN environment variable is missing!")
-        return
-
-    application = Application.builder().token(BOT_TOKEN).build()
-
-    conv_handler = ConversationHandler(
-        entry_points=[
-            MessageHandler(filters.Regex("ثبت تجربه"), start_exp_submit),
-            MessageHandler(filters.Regex("ثبت اطلاعات و پروفایل درمانگر"), start_therapist_reg),
-            MessageHandler(filters.Regex("جستجوی درمانگر"), start_search),
-            MessageHandler(filters.Regex("راهنمای انتخاب آگاهانه درمانگر|راهنمای سروش"), open_guide_menu),
-        ],
-        states={
-            EXP_THERAPIST_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_get_therapist)],
-            EXP_CLINIC_SELECT: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_select_clinic)],
-            EXP_NEW_CLINIC_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_new_clinic_name)],
-            EXP_NEW_CLINIC_ADDR: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_new_clinic_addr)],
-            EXP_NEW_CLINIC_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_new_clinic_phone)],
-            EXP_CONFIRM_CLINIC: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_confirm_clinic)],
-            EXP_NEIGHBORHOOD: [MessageHandler(filters.TEXT & ~filters.COMMAND, exp_get_neighborhood)],
-            EXP_DOMAIN: [CallbackQueryHandler(exp_domain_callback, pattern="^expdom_")],
-            EXP_APPROACH: [CallbackQueryHandler(exp_approach_callback, pattern="^expapp_")],
-            EXP_CONTENT: [MessageHandler((filters.TEXT | filters.VOICE) & ~filters.COMMAND, exp_save_content)],
-            SEARCH_TYPE: [MessageHandler(filters.TEXT & ~filters.COMMAND, select_search_type)],
-            SEARCH_QUERY: [MessageHandler(filters.TEXT & ~filters.COMMAND, perform_search)],
-            TH_FULL_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_get_name)],
-            TH_LICENSE: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_get_license)],
-            TH_CLINIC_SELECT: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_select_clinic)],
-            TH_NEW_CLINIC_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_new_clinic_name)],
-            TH_NEW_CLINIC_ADDR: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_new_clinic_addr)],
-            TH_NEW_CLINIC_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_new_clinic_phone)],
-            TH_CONFIRM_CLINIC: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_confirm_clinic)],
-            TH_NEIGHBORHOOD: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_get_neighborhood)],
-            TH_DOMAIN: [CallbackQueryHandler(th_domain_callback, pattern="^thdom_")],
-            TH_APPROACH: [CallbackQueryHandler(th_approach_callback, pattern="^thapp_")],
-            TH_BIO: [MessageHandler(filters.TEXT & ~filters.COMMAND, th_save_profile)],
-            GUIDE_MENU: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_guide_topic)],
-        },
-        fallbacks=[
-            CommandHandler("start", start),
-            MessageHandler(filters.Regex("بازگشت به منوی اصلی"), start),
-        ],
-        allow_reentry=True,
-    )
-
-    application.add_handler(CommandHandler("start", start))
-    application.add_handler(CommandHandler("help", open_guide_menu))
-    application.add_handler(MessageHandler(filters.Regex("من مراجع هستم"), enter_client_mode))
-    application.add_handler(MessageHandler(filters.Regex("من درمانگر هستم"), enter_therapist_mode))
-    application.add_handler(MessageHandler(filters.Regex("بازگشت به منوی اصلی"), start))
-    application.add_handler(MessageHandler(filters.Regex("پنل مدیریت و تاییدها"), admin_panel))
-    application.add_handler(MessageHandler(filters.Regex("آمار ریزش و بازخوردها"), show_funnel_stats))
-    application.add_handler(MessageHandler(filters.Regex("دریافت فایل پشتیبان"), export_backup))
-    application.add_handler(CallbackQueryHandler(handle_detail_callback, pattern="^detail_"))
-    application.add_handler(CallbackQueryHandler(handle_drop_feedback_callback, pattern="^drop_"))
-    application.add_handler(CallbackQueryHandler(handle_admin_callback, pattern="^(exp|th)_(approve|reject)_"))
-    application.add_handler(conv_handler)
-    application.add_handler(
-        MessageHandler(
-            filters.Regex("اخلاق حرفه‌ای|چک‌لیست انتخاب|رویکردهای درمانی|نحوه کار با ربات"),
-            handle_guide_topic,
-        )
-    )
-
-    webhook_path = f"/{BOT_TOKEN}"
-    webhook_url = f"{RENDER_EXTERNAL_URL.rstrip('/')}{webhook_path}"
-
-    async def telegram_webhook(request):
-        try:
-            data = await request.json()
-            update = Update.de_json(data, application.bot)
-            await application.process_update(update)
-        except Exception as e:
-            logger.error(f"Webhook update error: {e}")
-        return web.Response(text="OK", status=200)
-
-    app = web.Application()
-    app.router.add_get("/", health_check)
-    app.router.add_post(webhook_path, telegram_webhook)
-
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, "0.0.0.0", PORT)
-    await site.start()
-    logger.info(f"Web server started on port {PORT}.")
-
-    try:
-        await application.initialize()
-        await application.start()
-        await application.bot.set_webhook(url=webhook_url)
-        asyncio.create_task(auto_followup_worker(application.bot))
-        logger.info("Telegram Webhook set and auto-followup worker started successfully!")
-    except Exception as e:
-        logger.exception(f"Telegram startup warning: {e}")
-
-    await asyncio.Event().wait()
-
-if __name__ == "__main__":
-    asyncio.run(run_bot_and_server())
+#
