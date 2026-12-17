@@ -26,7 +26,7 @@ from telegram.ext import (
 )
 
 # ---------------------------------------------------------
-# ۱. تنظیمات لاگ‌گیری آنی
+# ۱. تنظیمات لاگ‌گیری آنی (بدون بافر و بدون نمایش توکن)
 # ---------------------------------------------------------
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -118,6 +118,8 @@ async def init_db():
                     therapy_domain TEXT,
                     approach TEXT,
                     bio TEXT,
+                    owner_user_id TEXT,
+                    extra_locations TEXT,
                     status TEXT DEFAULT 'pending',
                     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
                 )
@@ -131,6 +133,8 @@ async def init_db():
                 "therapy_domain",
                 "approach",
                 "bio",
+                "owner_user_id",
+                "extra_locations",
                 "status",
             ]:
                 try:
@@ -158,7 +162,6 @@ async def init_db():
             except Exception:
                 pass
 
-            # جدول رویکردهای درمانی (قابل توسعه با رویکردهای دستی کاربران)
             await client.execute("""
                 CREATE TABLE IF NOT EXISTS approaches (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -320,6 +323,7 @@ THERAPIST_ROLE_BTN = "🩺 من درمانگر هستم"
 GUIDE_BTN = "🧭 راهنمای انتخاب آگاهانه درمانگر"
 STATS_BTN = "📈 آمار ریزش و بازخوردها"
 BACKUP_BTN = "📥 دریافت فایل پشتیبان (Backup)"
+ADMIN_EDIT_TH_BTN = "✏️ ویرایش درمانگران"
 
 ALLOWED_NEIGHBORHOODS = [
     "بلوار سجاد",
@@ -366,7 +370,11 @@ def build_multiselect_keyboard(
         buttons.append([InlineKeyboardButton("➕ افزودن رویکرد جدید (دستی)", callback_data=f"{prefix}_add")])
 
     count = len(selected_indices)
-    done_text = f"✅ تایید و ادامه ({count} مورد انتخاب شده)" if count > 0 else "✅ تایید و ادامه (حداقل یک مورد انتخاب کنید)"
+    done_text = (
+        f"✅ تایید و ادامه ({count} مورد انتخاب شده)"
+        if count > 0
+        else "✅ تایید و ادامه (حداقل یک مورد انتخاب کنید)"
+    )
     buttons.append([InlineKeyboardButton(done_text, callback_data=f"{prefix}_done")])
 
     if include_prev:
@@ -385,8 +393,8 @@ ADMIN_START_KEYBOARD = ReplyKeyboardMarkup(
     [
         [CLIENT_ROLE_BTN, THERAPIST_ROLE_BTN],
         [GUIDE_BTN],
-        ["📊 پنل مدیریت و تاییدها", STATS_BTN],
-        [BACKUP_BTN],
+        ["📊 پنل مدیریت و تاییدها", ADMIN_EDIT_TH_BTN],
+        [STATS_BTN, BACKUP_BTN],
     ],
     resize_keyboard=True,
 )
@@ -518,6 +526,37 @@ async def enter_client_mode(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     return ConversationHandler.END
 
 async def enter_therapist_mode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    user_id = str(update.effective_user.id)
+    existing = None
+    try:
+        async with get_db() as client:
+            rs = await client.execute(
+                "SELECT id, full_name, clinic_name, status FROM therapists WHERE owner_user_id = ? ORDER BY id DESC LIMIT 1",
+                [user_id],
+            )
+            if rs.rows:
+                existing = rs.rows[0]
+    except Exception as e:
+        logger.error(f"Error checking existing therapist: {e}")
+
+    if existing:
+        th_id, th_name, c_name, status = existing
+        st_label = "تایید و منتشر شده ✅" if status == "approved" else "در انتظار تایید ⏳"
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("✏️ ویرایش نام / سوابق / آدرس / تلفن / رویکرد", callback_data=f"editth_menu_{th_id}")],
+            [InlineKeyboardButton("➕ افزودن کلینیک / مطب دوم به همین پروفایل", callback_data=f"editth_addloc_{th_id}")],
+        ])
+        await update.message.reply_text(
+            f"🩺 <b>پروفایل شما در سیستم ثبت است:</b>\n\n"
+            f"👤 <b>نام:</b> {esc(th_name)}\n"
+            f"🏥 <b>محل اصلی:</b> {esc(c_name)}\n"
+            f"📌 <b>وضعیت:</b> {st_label}\n\n"
+            "برای جلوگیری از نمایش تکراری برای مراجعان، لطفاً به جای ثبت‌نام مجدد از دکمه‌های زیر استفاده کنید:",
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
+        )
+        return ConversationHandler.END
+
     msg = (
         "🩺 <b>بخش همکاران و درمانگران مشهد</b>\n\n"
         "همکار گرامی، خوش آمدید.\n"
@@ -1094,7 +1133,7 @@ async def exp_save_content(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     return ConversationHandler.END
 
 # ---------------------------------------------------------
-# ۷. فرآیند ثبت‌نام درمانگران مشهد (با «مرحله قبل» و «افزودن رویکرد جدید»)
+# ۷. فرآیند ثبت‌نام درمانگران مشهد (ذخیره owner_user_id + یکپارچه‌سازی)
 # ---------------------------------------------------------
 async def start_therapist_reg(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.clear()
@@ -1460,6 +1499,7 @@ async def th_save_profile(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return TH_APPROACH
 
     data = context.user_data
+    owner_uid = str(update.effective_user.id)
     clinic_name = data.get("clinic_name", "نامشخص")
     clinic_address = data.get("clinic_address", "ثبت نشده")
     clinic_phone = data.get("clinic_phone", "ثبت نشده")
@@ -1484,9 +1524,9 @@ async def th_save_profile(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 """
                 INSERT INTO therapists (
                     full_name, license_number, clinic_name, clinic_address, clinic_phone,
-                    neighborhood, therapy_domain, approach, bio, status
+                    neighborhood, therapy_domain, approach, bio, owner_user_id, status
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
                 """,
                 [
                     data.get("th_name", "نامشخص"),
@@ -1498,6 +1538,7 @@ async def th_save_profile(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                     data.get("therapy_domain", "نامشخص"),
                     data.get("approach", "نامشخص"),
                     bio_text,
+                    owner_uid,
                 ],
             )
             th_id = res.last_insert_rowid or 1
@@ -1506,7 +1547,8 @@ async def th_save_profile(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
         await update.message.reply_text(
             "✅ <b>گام ۸ از ۸ — ثبت موفق!</b>\n\n"
-            "همکار گرامی، اطلاعات حرفه‌ای شما ثبت شد و پس از بررسی شماره نظام روانشناسی، پروفایل شما در سامانه منتشر خواهد شد 🌱",
+            "همکار گرامی، اطلاعات حرفه‌ای شما ثبت شد و پس از بررسی شماره نظام روانشناسی، پروفایل شما در سامانه منتشر خواهد شد 🌱\n"
+            "از این پس با زدن «🩺 من درمانگر هستم» می‌توانید همین پروفایل را ویرایش کنید یا کلینیک دوم خود را به آن بیفزایید.",
             parse_mode=ParseMode.HTML,
             reply_markup=get_start_keyboard(update.effective_user.id),
         )
@@ -1550,7 +1592,154 @@ async def th_save_profile(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     return ConversationHandler.END
 
 # ---------------------------------------------------------
-# ۸. فرآیند جستجوی خلوت (با پشتیبانی از رویکردهای اضافه‌شده دستی)
+# ۸. بخش ویرایش یکپارچه پروفایل درمانگر (خودِ درمانگر + ادمین)
+# ---------------------------------------------------------
+async def admin_list_therapists_for_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_user.id != ADMIN_ID:
+        return
+    try:
+        async with get_db() as client:
+            rs = await client.execute(
+                "SELECT id, full_name, license_number FROM therapists ORDER BY id DESC LIMIT 30"
+            )
+            rows = rs.rows
+    except Exception as e:
+        logger.error(f"Error listing therapists: {e}")
+        await update.message.reply_text("⚠️ خطا در دریافت لیست درمانگران.")
+        return
+
+    if not rows:
+        await update.message.reply_text("هنوز درمانگری ثبت نشده است.")
+        return
+
+    buttons = [
+        [InlineKeyboardButton(f"✏️ {r[1]} (نظام: {r[2]})", callback_data=f"editth_menu_{r[0]}")]
+        for r in rows
+    ]
+    await update.message.reply_text(
+        "✏️ <b>کدام درمانگر را می‌خواهید ویرایش کنید؟</b>",
+        parse_mode=ParseMode.HTML,
+        reply_markup=InlineKeyboardMarkup(buttons),
+    )
+
+async def handle_edit_therapist_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    await query.answer()
+    parts = query.data.split("_")
+    action = parts[1]
+    th_id = parts[-1]
+    user_id = str(update.effective_user.id)
+
+    async with get_db() as client:
+        rs = await client.execute(
+            "SELECT full_name, license_number, clinic_name, clinic_address, clinic_phone, "
+            "neighborhood, therapy_domain, approach, bio, extra_locations, owner_user_id "
+            "FROM therapists WHERE id = ?",
+            [th_id],
+        )
+        if not rs.rows:
+            await query.message.reply_text("⚠️ پروفایل یافت نشد.")
+            return
+        row = rs.rows[0]
+        owner_id = str(row[10] or "")
+        if update.effective_user.id != ADMIN_ID and user_id != owner_id:
+            await query.message.reply_text("⛔ شما اجازه ویرایش این پروفایل را ندارید.")
+            return
+
+    if action == "menu":
+        extra = f"\n➕ <b>مکان‌های دیگر:</b>\n{esc(row[9])}" if row[9] else ""
+        text = (
+            f"✏️ <b>ویرایش پروفایل:</b> {esc(row[0])}\n"
+            f"🪪 <b>کد نظام:</b> <code>{esc(row[1])}</code>\n"
+            f"🏥 <b>کلینیک اصلی:</b> {esc(row[2])} ({esc(row[5])})\n"
+            f"🗺 <b>آدرس:</b> {esc(row[3])} | ☎️ <code>{esc(row[4])}</code>{extra}\n"
+            f"🎯 <b>حوزه‌ها:</b> {esc(row[6])}\n"
+            f"🧠 <b>رویکردها:</b> {esc(row[7])}\n"
+            f"📋 <b>معرفی:</b> {esc(row[8])}\n\n"
+            "کدام بخش را می‌خواهید اصلاح کنید؟"
+        )
+        kb = InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("👤 اصلاح نام", callback_data=f"editth_field_full_name_{th_id}"),
+                InlineKeyboardButton("🪪 کد نظام", callback_data=f"editth_field_license_number_{th_id}"),
+            ],
+            [
+                InlineKeyboardButton("🏥 آدرس کلینیک اصلی", callback_data=f"editth_field_clinic_address_{th_id}"),
+                InlineKeyboardButton("☎️ تلفن اصلی", callback_data=f"editth_field_clinic_phone_{th_id}"),
+            ],
+            [
+                InlineKeyboardButton("➕ افزودن کلینیک/مطب دوم", callback_data=f"editth_addloc_{th_id}"),
+            ],
+            [
+                InlineKeyboardButton("🎯 اصلاح حوزه‌ها", callback_data=f"editth_field_therapy_domain_{th_id}"),
+                InlineKeyboardButton("🧠 اصلاح رویکردها", callback_data=f"editth_field_approach_{th_id}"),
+            ],
+            [InlineKeyboardButton("📋 اصلاح متن معرفی و سوابق", callback_data=f"editth_field_bio_{th_id}")],
+        ])
+        await query.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+    elif action == "addloc":
+        context.user_data["editing_th_id"] = th_id
+        context.user_data["editing_th_field"] = "extra_locations"
+        await query.message.reply_text(
+            "➕ لطفاً اطلاعات <b>کلینیک یا مطب دوم</b> را در یک پیام بنویسید\n"
+            "✍️ مثال: <i>کلینیک آذر - بلوار ملک‌آباد، فرهاد - 05137615544</i>",
+            parse_mode=ParseMode.HTML,
+        )
+
+    elif action == "field":
+        col_name = "_".join(parts[2:-1])
+        context.user_data["editing_th_id"] = th_id
+        context.user_data["editing_th_field"] = col_name
+        labels = {
+            "full_name": "نام و نام خانوادگی جدید (برای رفع غلط املایی)",
+            "license_number": "شماره نظام روانشناسی جدید",
+            "clinic_address": "آدرس جدید کلینیک اصلی",
+            "clinic_phone": "شماره تماس جدید کلینیک اصلی",
+            "therapy_domain": "حوزه‌های تخصصی جدید (با ویرگول جدا کنید، مثلاً: فردی بزرگسال، زوج‌درمانی)",
+            "approach": "رویکردهای درمانی جدید (با ویرگول جدا کنید، مثلاً: انسان‌گرا، وجودی)",
+            "bio": "متن جدید معرفی و سوابق",
+        }
+        await query.message.reply_text(
+            f"✍️ لطفاً <b>{labels.get(col_name, col_name)}</b> را ارسال کنید:",
+            parse_mode=ParseMode.HTML,
+        )
+
+async def save_edited_therapist_field(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    th_id = context.user_data.get("editing_th_id")
+    field = context.user_data.get("editing_th_field")
+    if not th_id or not field:
+        return
+
+    new_val = (update.message.text or "").strip()
+    if not new_val or new_val in (BACK_BTN, PREV_BTN):
+        context.user_data.pop("editing_th_id", None)
+        context.user_data.pop("editing_th_field", None)
+        return
+
+    try:
+        async with get_db() as client:
+            if field == "extra_locations":
+                rs = await client.execute("SELECT extra_locations FROM therapists WHERE id = ?", [th_id])
+                old_extra = rs.rows[0][0] if (rs.rows and rs.rows[0][0]) else ""
+                combined = f"{old_extra}\n• {new_val}".strip() if old_extra else f"• {new_val}"
+                await client.execute("UPDATE therapists SET extra_locations = ? WHERE id = ?", [combined, th_id])
+            else:
+                await client.execute(f"UPDATE therapists SET {field} = ? WHERE id = ?", [new_val, th_id])
+
+        await update.message.reply_text(
+            "✅ تغییرات با موفقیت روی پروفایل ذخیره شد و بلافاصله در جستجوهای مراجعان به‌روزرسانی می‌شود.",
+            reply_markup=get_start_keyboard(update.effective_user.id),
+        )
+    except Exception as e:
+        logger.error(f"Error saving edited therapist field: {e}")
+        await update.message.reply_text("⚠️ خطایی در ذخیره‌سازی تغییرات رخ داد.")
+
+    context.user_data.pop("editing_th_id", None)
+    context.user_data.pop("editing_th_field", None)
+
+# ---------------------------------------------------------
+# ۹. فرآیند جستجوی خلوت (جلوگیری از تکرار درمانگر + نمایش مکان‌های دوم)
 # ---------------------------------------------------------
 async def start_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     await update.message.reply_text(
@@ -1617,7 +1806,7 @@ async def show_search_results(
                     "SELECT id, therapist_name, experience_text, voice_file_id FROM experiences WHERE status = 'approved' ORDER BY id DESC LIMIT 5"
                 )
                 th_rs = await client.execute(
-                    "SELECT id, full_name, bio FROM therapists WHERE status = 'approved' ORDER BY id DESC LIMIT 5"
+                    "SELECT id, full_name, bio, license_number FROM therapists WHERE status = 'approved' ORDER BY id DESC LIMIT 10"
                 )
             elif column and column != "all":
                 q = f"%{query_str}%"
@@ -1626,10 +1815,16 @@ async def show_search_results(
                     f"SELECT id, therapist_name, experience_text, voice_file_id FROM experiences WHERE status = 'approved' AND {column} LIKE ? ORDER BY id DESC LIMIT 5",
                     [q],
                 )
-                th_rs = await client.execute(
-                    f"SELECT id, full_name, bio FROM therapists WHERE status = 'approved' AND {th_col} LIKE ? ORDER BY id DESC LIMIT 5",
-                    [q],
-                )
+                if th_col == "clinic_name":
+                    th_rs = await client.execute(
+                        "SELECT id, full_name, bio, license_number FROM therapists WHERE status = 'approved' AND (clinic_name LIKE ? OR extra_locations LIKE ?) ORDER BY id DESC LIMIT 10",
+                        [q, q],
+                    )
+                else:
+                    th_rs = await client.execute(
+                        f"SELECT id, full_name, bio, license_number FROM therapists WHERE status = 'approved' AND {th_col} LIKE ? ORDER BY id DESC LIMIT 10",
+                        [q],
+                    )
             else:
                 q = f"%{query_str}%"
                 exp_rs = await client.execute(
@@ -1639,14 +1834,21 @@ async def show_search_results(
                     [q, q, q, q, q],
                 )
                 th_rs = await client.execute(
-                    """SELECT id, full_name, bio FROM therapists
-                       WHERE status = 'approved' AND (full_name LIKE ? OR clinic_name LIKE ? OR neighborhood LIKE ? OR therapy_domain LIKE ? OR approach LIKE ?)
-                       ORDER BY id DESC LIMIT 5""",
-                    [q, q, q, q, q],
+                    """SELECT id, full_name, bio, license_number FROM therapists
+                       WHERE status = 'approved' AND (full_name LIKE ? OR clinic_name LIKE ? OR extra_locations LIKE ? OR neighborhood LIKE ? OR therapy_domain LIKE ? OR approach LIKE ?)
+                       ORDER BY id DESC LIMIT 10""",
+                    [q, q, q, q, q, q],
                 )
 
             exp_rows = exp_rs.rows
-            th_rows = th_rs.rows
+            # حذف نمایش تکراری بر اساس نام یا کد نظام
+            seen_keys = set()
+            th_rows = []
+            for r in th_rs.rows:
+                key = (r[3] or "").strip() or (r[1] or "").strip()
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    th_rows.append(r)
 
         if not exp_rows and not th_rows:
             await update.message.reply_text(
@@ -1662,13 +1864,13 @@ async def show_search_results(
             reply_markup=CLIENT_MENU_KEYBOARD,
         )
 
-        for th_id, th_name, th_bio in th_rows:
+        for th_id, th_name, th_bio, _ in th_rows:
             card_text = (
                 f"🩺 <b>درمانگر:</b> {esc(th_name)} <i>(پروفایل تاییدشده)</i>\n"
                 f"📋 <b>معرفی:</b> {esc(th_bio)}"
             )
             kb = InlineKeyboardMarkup([
-                [InlineKeyboardButton("📋 مشاهده جزئیات کامل (کلینیک، آدرس، تلفن، رویکرد)", callback_data=f"detail_th_{th_id}")]
+                [InlineKeyboardButton("📋 مشاهده جزئیات کامل (کلینیک‌ها، آدرس، تلفن، رویکرد)", callback_data=f"detail_th_{th_id}")]
             ])
             await update.message.reply_text(card_text, parse_mode=ParseMode.HTML, reply_markup=kb)
 
@@ -1740,7 +1942,7 @@ async def handle_detail_callback(update: Update, context: ContextTypes.DEFAULT_T
                     SELECT t.full_name, t.license_number, t.clinic_name,
                            COALESCE(NULLIF(t.clinic_address, 'ثبت نشده'), c.address, 'ثبت نشده'),
                            COALESCE(NULLIF(t.clinic_phone, 'ثبت نشده'), c.phone, 'ثبت نشده'),
-                           t.neighborhood, t.therapy_domain, t.approach, t.bio
+                           t.neighborhood, t.therapy_domain, t.approach, t.bio, t.extra_locations
                     FROM therapists t
                     LEFT JOIN clinics c ON t.clinic_name = c.name
                     WHERE t.id = ?
@@ -1750,11 +1952,12 @@ async def handle_detail_callback(update: Update, context: ContextTypes.DEFAULT_T
                 if not rs.rows:
                     return
                 r = rs.rows[0]
+                extra_block = f"\n➕ <b>سایر محل‌های فعالیت:</b>\n{esc(r[9])}" if r[9] else ""
                 full_text = (
                     f"🩺 <b>درمانگر:</b> {esc(r[0])} (کد نظام: <code>{esc(r[1])}</code>)\n"
-                    f"🏥 <b>کلینیک:</b> {esc(r[2])} (📍 {esc(r[5])})\n"
+                    f"🏥 <b>کلینیک اصلی:</b> {esc(r[2])} (📍 {esc(r[5])})\n"
                     f"🗺 <b>آدرس:</b> {esc(r[3])}\n"
-                    f"☎️ <b>شماره تماس:</b> <code>{esc(r[4])}</code>\n"
+                    f"☎️ <b>شماره تماس:</b> <code>{esc(r[4])}</code>{extra_block}\n"
                     f"🎯 <b>حوزه‌های تخصصی:</b> {esc(r[6])}\n"
                     f"🧠 <b>رویکردها:</b> {esc(r[7])}\n"
                     f"📋 <b>معرفی و سوابق:</b> {esc(r[8])}"
@@ -1768,7 +1971,7 @@ async def handle_detail_callback(update: Update, context: ContextTypes.DEFAULT_T
         logger.error(f"Error expanding details: {e}")
 
 # ---------------------------------------------------------
-# ۹. پیگیری خودکار ناشناس توسط ربات + گزارش آمار ریزش برای مدیر
+# ۱۰. پیگیری خودکار ناشناس توسط ربات + گزارش آمار ریزش برای مدیر
 # ---------------------------------------------------------
 async def auto_followup_worker(bot):
     await asyncio.sleep(30)
@@ -1899,7 +2102,7 @@ async def show_funnel_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await update.message.reply_text("⚠️ خطا در دریافت آمار ریزش.")
 
 # ---------------------------------------------------------
-# ۱۰. پنل مدیریت، تایید تجربه‌ها و درمانگران + فایل پشتیبان (Backup)
+# ۱۱. پنل مدیریت، تایید تجربه‌ها و درمانگران + فایل پشتیبان (Backup)
 # ---------------------------------------------------------
 async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_user.id != ADMIN_ID:
@@ -2040,7 +2243,7 @@ async def export_backup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await update.message.reply_text("⚠️ خطا در تهیه فایل پشتیبان.")
 
 # ---------------------------------------------------------
-# ۱۱. اجرای هم‌زمان وب‌سرور، Webhook تلگرام و تسک پیگیری خودکار
+# ۱۲. اجرای هم‌زمان وب‌سرور، Webhook تلگرام و تسک پیگیری خودکار
 # ---------------------------------------------------------
 async def health_check(request):
     return web.Response(text="Soroush Bot is running!", status=200)
@@ -2103,10 +2306,12 @@ async def run_bot_and_server() -> None:
     application.add_handler(MessageHandler(filters.Regex("من درمانگر هستم"), enter_therapist_mode))
     application.add_handler(MessageHandler(filters.Regex("بازگشت به منوی اصلی"), start))
     application.add_handler(MessageHandler(filters.Regex("پنل مدیریت و تاییدها"), admin_panel))
+    application.add_handler(MessageHandler(filters.Regex("ویرایش درمانگران"), admin_list_therapists_for_edit))
     application.add_handler(MessageHandler(filters.Regex("آمار ریزش و بازخوردها"), show_funnel_stats))
     application.add_handler(MessageHandler(filters.Regex("دریافت فایل پشتیبان"), export_backup))
     application.add_handler(CallbackQueryHandler(handle_detail_callback, pattern="^detail_"))
     application.add_handler(CallbackQueryHandler(handle_drop_feedback_callback, pattern="^drop_"))
+    application.add_handler(CallbackQueryHandler(handle_edit_therapist_callback, pattern="^editth_"))
     application.add_handler(CallbackQueryHandler(handle_admin_callback, pattern="^(exp|th)_(approve|reject)_"))
     application.add_handler(conv_handler)
     application.add_handler(
@@ -2115,6 +2320,7 @@ async def run_bot_and_server() -> None:
             handle_guide_topic,
         )
     )
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, save_edited_therapist_field), group=1)
 
     webhook_path = f"/{BOT_TOKEN}"
     webhook_url = f"{RENDER_EXTERNAL_URL.rstrip('/')}{webhook_path}"
