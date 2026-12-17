@@ -1592,7 +1592,7 @@ async def th_save_profile(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     return ConversationHandler.END
 
 # ---------------------------------------------------------
-# ۸. بخش ویرایش یکپارچه پروفایل درمانگر (خودِ درمانگر + ادمین)
+# ۸. بخش ویرایش و حذف یکپارچه پروفایل درمانگر (خودِ درمانگر + ادمین)
 # ---------------------------------------------------------
 async def admin_list_therapists_for_edit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_user.id != ADMIN_ID:
@@ -1617,7 +1617,7 @@ async def admin_list_therapists_for_edit(update: Update, context: ContextTypes.D
         for r in rows
     ]
     await update.message.reply_text(
-        "✏️ <b>کدام درمانگر را می‌خواهید ویرایش کنید؟</b>",
+        "✏️ <b>کدام درمانگر را می‌خواهید ویرایش یا حذف کنید؟</b>",
         parse_mode=ParseMode.HTML,
         reply_markup=InlineKeyboardMarkup(buttons),
     )
@@ -1629,6 +1629,23 @@ async def handle_edit_therapist_callback(update: Update, context: ContextTypes.D
     action = parts[1]
     th_id = parts[-1]
     user_id = str(update.effective_user.id)
+
+    # تایید و حذف نهایی پروفایل تکراری (فقط ادمین)
+    if action == "delconfirm":
+        if update.effective_user.id != ADMIN_ID:
+            await query.message.reply_text("⛔ فقط مدیر ربات اجازه حذف پروفایل را دارد.")
+            return
+        try:
+            async with get_db() as client:
+                await client.execute("DELETE FROM therapists WHERE id = ?", [th_id])
+            await query.edit_message_text(
+                f"🗑 <b>پروفایل (کد #{th_id}) با موفقیت از سیستم حذف شد.</b>",
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception as e:
+            logger.error(f"Error deleting therapist {th_id}: {e}")
+            await query.message.reply_text("⚠️ خطایی در حذف پروفایل رخ داد.")
+        return
 
     async with get_db() as client:
         rs = await client.execute(
@@ -1658,7 +1675,7 @@ async def handle_edit_therapist_callback(update: Update, context: ContextTypes.D
             f"📋 <b>معرفی:</b> {esc(row[8])}\n\n"
             "کدام بخش را می‌خواهید اصلاح کنید؟"
         )
-        kb = InlineKeyboardMarkup([
+        buttons = [
             [
                 InlineKeyboardButton("👤 اصلاح نام", callback_data=f"editth_field_full_name_{th_id}"),
                 InlineKeyboardButton("🪪 کد نظام", callback_data=f"editth_field_license_number_{th_id}"),
@@ -1675,8 +1692,27 @@ async def handle_edit_therapist_callback(update: Update, context: ContextTypes.D
                 InlineKeyboardButton("🧠 اصلاح رویکردها", callback_data=f"editth_field_approach_{th_id}"),
             ],
             [InlineKeyboardButton("📋 اصلاح متن معرفی و سوابق", callback_data=f"editth_field_bio_{th_id}")],
+        ]
+        if update.effective_user.id == ADMIN_ID:
+            buttons.append([InlineKeyboardButton("🗑 حذف این پروفایل (تکراری)", callback_data=f"editth_delask_{th_id}")])
+
+        await query.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(buttons))
+
+    elif action == "delask":
+        if update.effective_user.id != ADMIN_ID:
+            return
+        kb = InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("✅ بله، حذف شود", callback_data=f"editth_delconfirm_{th_id}"),
+                InlineKeyboardButton("❌ انصراف", callback_data=f"editth_menu_{th_id}"),
+            ]
         ])
-        await query.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+        await query.edit_message_text(
+            f"⚠️ آیا مطمئن هستید که می‌خواهید پروفایل <b>{esc(row[0])}</b> (کد #{th_id}) را به طور کامل حذف کنید؟\n"
+            "<i>این عمل قابل بازگشت نیست.</i>",
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
+        )
 
     elif action == "addloc":
         context.user_data["editing_th_id"] = th_id
