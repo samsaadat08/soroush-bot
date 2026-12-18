@@ -274,7 +274,7 @@ async def clinics_kb(add_new: bool = True, prev: bool = True) -> ReplyKeyboardMa
     return grid_kb(await get_approved_clinics(), extra)
 
 # ---------------------------------------------------------
-# ۴. مراحل یکپارچه گفتگو و Deep Link پروفایل درمانگر
+# ۴. مراحل یکپارچه گفتگو و Deep Linkها (th_ و claim_)
 # ---------------------------------------------------------
 (
     ST_NAME, ST_LICENSE, ST_CLINIC, ST_NEW_CLINIC, ST_ADDR, ST_PHONE,
@@ -318,7 +318,7 @@ async def build_therapist_detail_payload(bot_username: str, item_id: str | int):
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.clear()
-    # پشتیبانی از Deep Link اختصاصی پروفایل درمانگر (مثلاً /start th_12)
+    # ۱. لینک اختصاصی مشاهده پروفایل درمانگر (/start th_12)
     if context.args and context.args[0].startswith("th_"):
         tid = context.args[0].replace("th_", "")
         bot_me = await context.bot.get_me()
@@ -326,6 +326,31 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         if txt:
             await update.message.reply_text(txt, parse_mode=ParseMode.HTML, reply_markup=kb)
             return ConversationHandler.END
+
+    # ۲. لینک یک‌کلیکه اتصال پروفایل قبلی به اکانت تلگرام درمانگر (/start claim_12)
+    if context.args and context.args[0].startswith("claim_"):
+        tid = context.args[0].replace("claim_", "")
+        user = update.effective_user
+        uid, uname = str(user.id), (f"@{user.username}" if user.username else "ندارد")
+        async with get_db() as client:
+            rs = await client.execute("SELECT full_name FROM therapists WHERE id = ?", [tid])
+            if rs.rows:
+                tname = rs.rows[0][0]
+                await client.execute(
+                    "UPDATE therapists SET owner_user_id = ?, owner_username = ? WHERE id = ?",
+                    [uid, uname, tid],
+                )
+                kb = InlineKeyboardMarkup([
+                    [InlineKeyboardButton("✏️ ویرایش پروفایل من (نام، سوابق، اتاق درمان، رویکرد...)", callback_data=f"editth_menu_{tid}")],
+                    [InlineKeyboardButton("➕ افزودن کلینیک / مطب دوم", callback_data=f"editth_addloc_{tid}")],
+                ])
+                await update.message.reply_text(
+                    f"✅ {esc(tname)} گرامی، پروفایل شما با موفقیت به حساب تلگرام‌تان متصل شد.\n"
+                    "از این پس با زدن «🩺 من درمانگر هستم» یا دکمه‌های زیر می‌توانید اطلاعات خود را ویرایش کنید:",
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=kb,
+                )
+                return ConversationHandler.END
 
     txt = (
         "سلام! به «سروش» خوش آمدید 🌱✨\n\n"
@@ -705,7 +730,7 @@ async def step_therapy_view(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     return ConversationHandler.END
 
 # ---------------------------------------------------------
-# ۵. ویرایش و حذف یکپارچه درمانگران (خودِ درمانگر + ادمین)
+# ۵. ویرایش، حذف و ارسال لینک اتصال یک‌کلیکه درمانگران
 # ---------------------------------------------------------
 async def admin_list_therapists(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
@@ -715,7 +740,7 @@ async def admin_list_therapists(update: Update, context: ContextTypes.DEFAULT_TY
     if not rs.rows:
         return await update.message.reply_text("هنوز درمانگری ثبت نشده است.")
     btns = [[InlineKeyboardButton(f"✏️ {r[1]} (نظام: {r[2]}{f' | {r[3]}' if r[3] and r[3]!='ندارد' else ''})", callback_data=f"editth_menu_{r[0]}")] for r in rs.rows]
-    await update.message.reply_text("✏️ <b>انتخاب درمانگر برای ویرایش یا حذف:</b>", parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(btns))
+    await update.message.reply_text("✏️ <b>انتخاب درمانگر برای ویرایش، اتصال یا حذف:</b>", parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(btns))
 
 async def cb_edit_therapist(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -744,6 +769,26 @@ async def cb_edit_therapist(update: Update, context: ContextTypes.DEFAULT_TYPE):
         kb = InlineKeyboardMarkup([[InlineKeyboardButton("✅ بله، حذف شود", callback_data=f"editth_delconfirm_{tid}"), InlineKeyboardButton("❌ انصراف", callback_data=f"editth_menu_{tid}")]])
         return await q.edit_message_text(f"⚠️ پروفایل <b>{esc(r[0])}</b> (#{tid}) حذف شود؟", parse_mode=ParseMode.HTML, reply_markup=kb)
 
+    if action == "shareclaim" and is_admin:
+        bot_me = await context.bot.get_me()
+        claim_link = f"https://t.me/{bot_me.username}?start=claim_{tid}"
+        invite_text = (
+            f"سلام {r[0]} گرامی، وقت بخیر 🌿\n\n"
+            "برای اینکه خودتان بتوانید اطلاعات پروفایلتان (از جمله بخش «من و اتاق درمان» و افزودن کلینیک دوم) را در ربات «سروش» مدیریت و ویرایش کنید، "
+            "فقط کافی است روی لینک زیر بزنید و دکمه Start را فشار دهید:\n\n"
+            f"🔗 {claim_link}"
+        )
+        share_url = f"https://t.me/share/url?url={quote(claim_link)}&text={quote(invite_text)}"
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("📤 انتخاب چت درمانگر و ارسال یک‌کلیکه", url=share_url)],
+            [InlineKeyboardButton("🔙 بازگشت به منوی ویرایش", callback_data=f"editth_menu_{tid}")],
+        ])
+        return await q.message.reply_text(
+            f"👇 <b>پیام آماده برای ارسال به {esc(r[0])}:</b>\n\n{esc(invite_text)}",
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
+        )
+
     if action == "addloc":
         context.user_data.update({"editing_th_id": tid, "editing_th_field": "extra_locations"})
         return await q.message.reply_text("➕ اطلاعات <b>کلینیک/مطب دوم</b> را بنویسید (نام - آدرس - تلفن):", parse_mode=ParseMode.HTML)
@@ -764,6 +809,7 @@ async def cb_edit_therapist(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("📋 معرفی و سوابق", callback_data=f"editth_field_bio_{tid}"), InlineKeyboardButton("🛋 من و اتاق درمان", callback_data=f"editth_field_therapy_view_{tid}")],
     ]
     if is_admin:
+        btns.append([InlineKeyboardButton("📤 ارسال پیام اتصال یک‌کلیکه به درمانگر", callback_data=f"editth_shareclaim_{tid}")])
         btns.append([InlineKeyboardButton("🗑 حذف این پروفایل (تکراری)", callback_data=f"editth_delask_{tid}")])
     await q.message.reply_text(
         f"✏️ <b>ویرایش:</b> {esc(r[0])}{contact}\n🪪 نظام: <code>{esc(r[1])}</code>\n🏥 {esc(r[2])} ({esc(r[5])})\n"
@@ -951,7 +997,7 @@ async def cb_report_issue(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 # ---------------------------------------------------------
-# ۷. پنل تایید (با پیام تبریک + لینک اختصاصی به درمانگر)، آمار و خروجی JSON + CSV
+# ۷. پنل تایید (با پیام تبریک + لینک اختصاصی)، آمار و خروجی JSON + CSV
 # ---------------------------------------------------------
 async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID: return
@@ -990,7 +1036,6 @@ async def cb_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if tr.rows:
                 owner_uid, full_name = tr.rows[0][0], tr.rows[0][1]
 
-    # اعلان خودکار تبریک به درمانگر همراه با لینک اختصاصی پروفایلش
     if kind == "th" and status == "approved" and owner_uid:
         bot_me = await context.bot.get_me()
         share_link = f"https://t.me/{bot_me.username}?start=th_{iid}"
@@ -1033,7 +1078,6 @@ async def export_backup(update: Update, context: ContextTypes.DEFAULT_TYPE):
     bio_json.name = f"soroush_backup_{stamp}.json"
     await update.message.reply_document(bio_json, caption=f"📦 پشتیبان JSON | تجربه‌ها: {len(data['experiences'])} | درمانگران: {len(data['therapists'])}", reply_markup=start_kb(ADMIN_ID))
 
-    # خروجی اکسل/CSV خوانا از لیست درمانگران
     sio = io.StringIO()
     writer = csv.writer(sio)
     writer.writerow(["ID", "Full Name", "License", "Clinic", "Address", "Phone", "Neighborhood", "Domains", "Approaches", "Status"])
