@@ -134,10 +134,19 @@ def format_admin_contact(uid, uname) -> str:
     return " | ".join(parts) if parts else "ثبت نشده (پروفایل قدیمی)"
 
 # ---------------------------------------------------------
-# ۲. لایه دیتابیس Turso
+# ۲. لایه دیتابیس Turso (اتصال پایدار برای حذف تأخیر شبکه‌ای)
 # ---------------------------------------------------------
-def get_db():
-    return libsql_client.create_client(url=TURSO_DATABASE_URL.replace("libsql://", "https://"), auth_token=TURSO_AUTH_TOKEN)
+_db_client = None
+BOT_USERNAME = ""
+
+async def get_db():
+    global _db_client
+    if _db_client is None:
+        _db_client = libsql_client.create_client(
+            url=TURSO_DATABASE_URL.replace("libsql://", "https://"),
+            auth_token=TURSO_AUTH_TOKEN,
+        )
+    return _db_client
 
 async def ensure_columns(client, table: str, cols: list[str]):
     for col in cols:
@@ -150,47 +159,47 @@ async def init_db():
     if not TURSO_DATABASE_URL:
         return logger.error("TURSO_DATABASE_URL is missing!")
     try:
-        async with get_db() as client:
-            await client.execute("""CREATE TABLE IF NOT EXISTS experiences (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, therapist_name TEXT NOT NULL, clinic_name TEXT,
-                clinic_address TEXT, clinic_phone TEXT, neighborhood TEXT, therapy_domain TEXT,
-                approach TEXT, experience_text TEXT, voice_file_id TEXT, status TEXT DEFAULT 'pending',
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP)""")
-            await ensure_columns(client, "experiences", ["clinic_name", "clinic_address", "clinic_phone", "neighborhood", "therapy_domain", "approach", "voice_file_id", "status"])
+        client = await get_db()
+        await client.execute("""CREATE TABLE IF NOT EXISTS experiences (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, therapist_name TEXT NOT NULL, clinic_name TEXT,
+            clinic_address TEXT, clinic_phone TEXT, neighborhood TEXT, therapy_domain TEXT,
+            approach TEXT, experience_text TEXT, voice_file_id TEXT, status TEXT DEFAULT 'pending',
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP)""")
+        await ensure_columns(client, "experiences", ["clinic_name", "clinic_address", "clinic_phone", "neighborhood", "therapy_domain", "approach", "voice_file_id", "status"])
 
-            await client.execute("""CREATE TABLE IF NOT EXISTS therapists (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, full_name TEXT NOT NULL, license_number TEXT,
-                clinic_name TEXT, clinic_address TEXT, clinic_phone TEXT, neighborhood TEXT,
-                therapy_domain TEXT, approach TEXT, bio TEXT, therapy_view TEXT,
-                owner_user_id TEXT, owner_username TEXT, extra_locations TEXT,
-                status TEXT DEFAULT 'pending', created_at DATETIME DEFAULT CURRENT_TIMESTAMP)""")
-            await ensure_columns(client, "therapists", ["license_number", "clinic_name", "clinic_address", "clinic_phone", "neighborhood", "therapy_domain", "approach", "bio", "therapy_view", "owner_user_id", "owner_username", "extra_locations", "status"])
+        await client.execute("""CREATE TABLE IF NOT EXISTS therapists (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, full_name TEXT NOT NULL, license_number TEXT,
+            clinic_name TEXT, clinic_address TEXT, clinic_phone TEXT, neighborhood TEXT,
+            therapy_domain TEXT, approach TEXT, bio TEXT, therapy_view TEXT,
+            owner_user_id TEXT, owner_username TEXT, extra_locations TEXT,
+            status TEXT DEFAULT 'pending', created_at DATETIME DEFAULT CURRENT_TIMESTAMP)""")
+        await ensure_columns(client, "therapists", ["license_number", "clinic_name", "clinic_address", "clinic_phone", "neighborhood", "therapy_domain", "approach", "bio", "therapy_view", "owner_user_id", "owner_username", "extra_locations", "status"])
 
-            await client.execute("""CREATE TABLE IF NOT EXISTS clinics (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, address TEXT, phone TEXT, status TEXT DEFAULT 'approved')""")
-            await ensure_columns(client, "clinics", ["address", "phone", "status"])
-            await client.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_clinics_name ON clinics(name)")
+        await client.execute("""CREATE TABLE IF NOT EXISTS clinics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, address TEXT, phone TEXT, status TEXT DEFAULT 'approved')""")
+        await ensure_columns(client, "clinics", ["address", "phone", "status"])
+        await client.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_clinics_name ON clinics(name)")
 
-            await client.execute("CREATE TABLE IF NOT EXISTS approaches (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL)")
-            for ap in DEFAULT_APPROACHES:
-                await client.execute("INSERT OR IGNORE INTO approaches (name) VALUES (?)", [ap])
+        await client.execute("CREATE TABLE IF NOT EXISTS approaches (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL)")
+        for ap in DEFAULT_APPROACHES:
+            await client.execute("INSERT OR IGNORE INTO approaches (name) VALUES (?)", [ap])
 
-            await client.execute("""CREATE TABLE IF NOT EXISTS user_journey (
-                user_id INTEGER PRIMARY KEY, role TEXT, last_step TEXT, status TEXT DEFAULT 'in_progress',
-                updated_at INTEGER, followup_sent INTEGER DEFAULT 0, drop_reason TEXT)""")
-            await ensure_columns(client, "user_journey", ["role"])
+        await client.execute("""CREATE TABLE IF NOT EXISTS user_journey (
+            user_id INTEGER PRIMARY KEY, role TEXT, last_step TEXT, status TEXT DEFAULT 'in_progress',
+            updated_at INTEGER, followup_sent INTEGER DEFAULT 0, drop_reason TEXT)""")
+        await ensure_columns(client, "user_journey", ["role"])
 
-            for name, addr, phone in MASHHAD_CLINICS:
-                await client.execute("INSERT OR IGNORE INTO clinics (name, address, phone, status) VALUES (?, ?, ?, 'approved')", [name, addr, phone])
+        for name, addr, phone in MASHHAD_CLINICS:
+            await client.execute("INSERT OR IGNORE INTO clinics (name, address, phone, status) VALUES (?, ?, ?, 'approved')", [name, addr, phone])
         logger.info("Database initialized successfully.")
     except Exception as e:
         logger.exception(f"Database init error: {e}")
 
 async def get_approaches(include_unsure: bool = True) -> list[str]:
     try:
-        async with get_db() as client:
-            rs = await client.execute("SELECT name FROM approaches ORDER BY id ASC")
-            items = [r[0] for r in rs.rows] or list(DEFAULT_APPROACHES)
+        client = await get_db()
+        rs = await client.execute("SELECT name FROM approaches ORDER BY id ASC")
+        items = [r[0] for r in rs.rows] or list(DEFAULT_APPROACHES)
     except Exception:
         items = list(DEFAULT_APPROACHES)
     if include_unsure and "مطمئن نیستم / نمی‌دانم" not in items:
@@ -199,9 +208,9 @@ async def get_approaches(include_unsure: bool = True) -> list[str]:
 
 async def get_approved_clinics() -> list[str]:
     try:
-        async with get_db() as client:
-            rs = await client.execute("SELECT name FROM clinics WHERE status = 'approved' ORDER BY id ASC")
-            return [r[0] for r in rs.rows]
+        client = await get_db()
+        rs = await client.execute("SELECT name FROM clinics WHERE status = 'approved' ORDER BY id ASC")
+        return [r[0] for r in rs.rows]
     except Exception:
         return []
 
@@ -210,19 +219,19 @@ async def track_step(user_id: int, step_name: str, role: str = "مراجع", sta
         return
     now_ts = int(datetime.now(timezone.utc).timestamp())
     try:
-        async with get_db() as client:
-            if status == "completed":
-                await client.execute(
-                    "INSERT INTO user_journey (user_id, role, last_step, status, updated_at, followup_sent) VALUES (?, ?, ?, 'completed', ?, 0) "
-                    "ON CONFLICT(user_id) DO UPDATE SET role=excluded.role, last_step=excluded.last_step, status='completed', updated_at=excluded.updated_at",
-                    [user_id, role, step_name, now_ts],
-                )
-            else:
-                await client.execute(
-                    "INSERT INTO user_journey (user_id, role, last_step, status, updated_at, followup_sent) VALUES (?, ?, ?, 'in_progress', ?, 0) "
-                    "ON CONFLICT(user_id) DO UPDATE SET role=excluded.role, last_step=excluded.last_step, status='in_progress', updated_at=excluded.updated_at, followup_sent=0",
-                    [user_id, role, step_name, now_ts],
-                )
+        client = await get_db()
+        if status == "completed":
+            await client.execute(
+                "INSERT INTO user_journey (user_id, role, last_step, status, updated_at, followup_sent) VALUES (?, ?, ?, 'completed', ?, 0) "
+                "ON CONFLICT(user_id) DO UPDATE SET role=excluded.role, last_step=excluded.last_step, status='completed', updated_at=excluded.updated_at",
+                [user_id, role, step_name, now_ts],
+            )
+        else:
+            await client.execute(
+                "INSERT INTO user_journey (user_id, role, last_step, status, updated_at, followup_sent) VALUES (?, ?, ?, 'in_progress', ?, 0) "
+                "ON CONFLICT(user_id) DO UPDATE SET role=excluded.role, last_step=excluded.last_step, status='in_progress', updated_at=excluded.updated_at, followup_sent=0",
+                [user_id, role, step_name, now_ts],
+            )
     except Exception as e:
         logger.error(f"track_step error: {e}")
 
@@ -286,17 +295,23 @@ async def clinics_kb(add_new: bool = True, prev: bool = True) -> ReplyKeyboardMa
 def is_th(context: ContextTypes.DEFAULT_TYPE) -> bool:
     return context.user_data.get("flow_role") == "th"
 
+async def get_bot_username(bot) -> str:
+    global BOT_USERNAME
+    if not BOT_USERNAME:
+        BOT_USERNAME = (await bot.get_me()).username
+    return BOT_USERNAME
+
 async def build_therapist_detail_payload(bot_username: str, item_id: str | int):
-    async with get_db() as client:
-        rs = await client.execute(
-            "SELECT t.full_name, t.license_number, t.clinic_name, COALESCE(NULLIF(t.clinic_address,'ثبت نشده'), c.address, 'ثبت نشده'), "
-            "COALESCE(NULLIF(t.clinic_phone,'ثبت نشده'), c.phone, 'ثبت نشده'), t.neighborhood, t.therapy_domain, t.approach, t.bio, t.therapy_view, t.extra_locations "
-            "FROM therapists t LEFT JOIN clinics c ON t.clinic_name = c.name WHERE t.id = ?", [item_id]
-        )
-        if not rs.rows:
-            return None, None
-        r = rs.rows[0]
-        exp_cnt = (await client.execute("SELECT COUNT(*) FROM experiences WHERE status='approved' AND therapist_name LIKE ?", [f"%{r[0]}%"])).rows[0][0]
+    client = await get_db()
+    rs = await client.execute(
+        "SELECT t.full_name, t.license_number, t.clinic_name, COALESCE(NULLIF(t.clinic_address,'ثبت نشده'), c.address, 'ثبت نشده'), "
+        "COALESCE(NULLIF(t.clinic_phone,'ثبت نشده'), c.phone, 'ثبت نشده'), t.neighborhood, t.therapy_domain, t.approach, t.bio, t.therapy_view, t.extra_locations "
+        "FROM therapists t LEFT JOIN clinics c ON t.clinic_name = c.name WHERE t.id = ?", [item_id]
+    )
+    if not rs.rows:
+        return None, None
+    r = rs.rows[0]
+    exp_cnt = (await client.execute("SELECT COUNT(*) FROM experiences WHERE status='approved' AND therapist_name LIKE ?", [f"%{r[0]}%"])).rows[0][0]
     share_link = f"https://t.me/{bot_username}?start=th_{item_id}"
     extra = f"\n➕ <b>سایر محل‌های فعالیت:</b>\n{esc(r[10])}" if r[10] else ""
     view = f"\n\n🛋 <b>من و اتاق درمان:</b>\n{esc(r[9])}" if r[9] else ""
@@ -321,8 +336,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     # ۱. لینک اختصاصی مشاهده پروفایل درمانگر (/start th_12)
     if context.args and context.args[0].startswith("th_"):
         tid = context.args[0].replace("th_", "")
-        bot_me = await context.bot.get_me()
-        txt, kb = await build_therapist_detail_payload(bot_me.username, tid)
+        txt, kb = await build_therapist_detail_payload(await get_bot_username(context.bot), tid)
         if txt:
             await update.message.reply_text(txt, parse_mode=ParseMode.HTML, reply_markup=kb)
             return ConversationHandler.END
@@ -332,25 +346,25 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         tid = context.args[0].replace("claim_", "")
         user = update.effective_user
         uid, uname = str(user.id), (f"@{user.username}" if user.username else "ندارد")
-        async with get_db() as client:
-            rs = await client.execute("SELECT full_name FROM therapists WHERE id = ?", [tid])
-            if rs.rows:
-                tname = rs.rows[0][0]
-                await client.execute(
-                    "UPDATE therapists SET owner_user_id = ?, owner_username = ? WHERE id = ?",
-                    [uid, uname, tid],
-                )
-                kb = InlineKeyboardMarkup([
-                    [InlineKeyboardButton("✏️ ویرایش پروفایل من (نام، سوابق، اتاق درمان، رویکرد...)", callback_data=f"editth_menu_{tid}")],
-                    [InlineKeyboardButton("➕ افزودن کلینیک / مطب دوم", callback_data=f"editth_addloc_{tid}")],
-                ])
-                await update.message.reply_text(
-                    f"✅ {esc(tname)} گرامی، پروفایل شما با موفقیت به حساب تلگرام‌تان متصل شد.\n"
-                    "از این پس با زدن «🩺 من درمانگر هستم» یا دکمه‌های زیر می‌توانید اطلاعات خود را ویرایش کنید:",
-                    parse_mode=ParseMode.HTML,
-                    reply_markup=kb,
-                )
-                return ConversationHandler.END
+        client = await get_db()
+        rs = await client.execute("SELECT full_name FROM therapists WHERE id = ?", [tid])
+        if rs.rows:
+            tname = rs.rows[0][0]
+            await client.execute(
+                "UPDATE therapists SET owner_user_id = ?, owner_username = ? WHERE id = ?",
+                [uid, uname, tid],
+            )
+            kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton("✏️ ویرایش پروفایل من (نام، سوابق، اتاق درمان، رویکرد...)", callback_data=f"editth_menu_{tid}")],
+                [InlineKeyboardButton("➕ افزودن کلینیک / مطب دوم", callback_data=f"editth_addloc_{tid}")],
+            ])
+            await update.message.reply_text(
+                f"✅ {esc(tname)} گرامی، پروفایل شما با موفقیت به حساب تلگرام‌تان متصل شد.\n"
+                "از این پس با زدن «🩺 من درمانگر هستم» یا دکمه‌های زیر می‌توانید اطلاعات خود را ویرایش کنید:",
+                parse_mode=ParseMode.HTML,
+                reply_markup=kb,
+            )
+            return ConversationHandler.END
 
     txt = (
         "سلام! به «سروش» خوش آمدید 🌱✨\n\n"
@@ -371,12 +385,11 @@ async def enter_client_mode(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 async def enter_therapist_mode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     uid = str(update.effective_user.id)
-    async with get_db() as client:
-        rs = await client.execute("SELECT id, full_name, clinic_name, status FROM therapists WHERE owner_user_id = ? ORDER BY id DESC LIMIT 1", [uid])
+    client = await get_db()
+    rs = await client.execute("SELECT id, full_name, clinic_name, status FROM therapists WHERE owner_user_id = ? ORDER BY id DESC LIMIT 1", [uid])
     if rs.rows:
         tid, name, clinic, st = rs.rows[0]
-        bot_me = await context.bot.get_me()
-        share_link = f"https://t.me/{bot_me.username}?start=th_{tid}"
+        share_link = f"https://t.me/{await get_bot_username(context.bot)}?start=th_{tid}"
         kb = InlineKeyboardMarkup([
             [InlineKeyboardButton("✏️ ویرایش پروفایل من (نام، سوابق، اتاق درمان، رویکرد...)", callback_data=f"editth_menu_{tid}")],
             [InlineKeyboardButton("➕ افزودن کلینیک / مطب دوم به همین پروفایل", callback_data=f"editth_addloc_{tid}")],
@@ -479,8 +492,8 @@ async def step_clinic(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
         return ST_CLINIC
 
     context.user_data["clinic_name"] = t
-    async with get_db() as client:
-        rs = await client.execute("SELECT address, phone FROM clinics WHERE name = ?", [t])
+    client = await get_db()
+    rs = await client.execute("SELECT address, phone FROM clinics WHERE name = ?", [t])
     addr, phone = (rs.rows[0][0], rs.rows[0][1]) if rs.rows else (None, None)
     if (addr and addr != "ثبت نشده") or (phone and phone != "ثبت نشده"):
         context.user_data.update({"clinic_address": addr or "ثبت نشده", "clinic_phone": phone or "ثبت نشده"})
@@ -629,8 +642,8 @@ async def step_new_approach(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return await start(update, context)
     sel: set = context.user_data.setdefault("sel_approaches", set())
     if t != PREV_BTN and len(t) >= 2:
-        async with get_db() as client:
-            await client.execute("INSERT OR IGNORE INTO approaches (name) VALUES (?)", [t])
+        client = await get_db()
+        await client.execute("INSERT OR IGNORE INTO approaches (name) VALUES (?)", [t])
     ap_list = await get_approaches(include_unsure=not is_th(context))
     context.user_data["ap_list"] = ap_list
     if t in ap_list:
@@ -673,15 +686,15 @@ async def step_content_or_bio(update: Update, context: ContextTypes.DEFAULT_TYPE
         await update.message.reply_text(f"⚠️ لطفاً متن یا ویس ارسال کنید:{SUPPORT_HINT}", parse_mode=ParseMode.HTML)
         return ST_CONTENT_OR_BIO
     data = context.user_data
-    async with get_db() as client:
-        await upsert_new_clinic(client, data)
-        res = await client.execute(
-            "INSERT INTO experiences (therapist_name, clinic_name, clinic_address, clinic_phone, neighborhood, therapy_domain, approach, experience_text, voice_file_id, status) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
-            [data.get("name"), data.get("clinic_name"), data.get("clinic_address", "ثبت نشده"), data.get("clinic_phone", "ثبت نشده"),
-             data.get("neighborhood"), data.get("therapy_domain"), data.get("approach"), exp_text, voice_id],
-        )
-        eid = res.last_insert_rowid or 1
+    client = await get_db()
+    await upsert_new_clinic(client, data)
+    res = await client.execute(
+        "INSERT INTO experiences (therapist_name, clinic_name, clinic_address, clinic_phone, neighborhood, therapy_domain, approach, experience_text, voice_file_id, status) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
+        [data.get("name"), data.get("clinic_name"), data.get("clinic_address", "ثبت نشده"), data.get("clinic_phone", "ثبت نشده"),
+         data.get("neighborhood"), data.get("therapy_domain"), data.get("approach"), exp_text, voice_id],
+    )
+    eid = res.last_insert_rowid or 1
     await track_step(update.effective_user.id, "تکمیل‌شده", role="مراجع", status="completed")
     await update.message.reply_text("✅ <b>تجربه شما با موفقیت و کاملاً ناشناس ثبت شد!</b> پس از تایید منتشر می‌شود 🌱", parse_mode=ParseMode.HTML, reply_markup=start_kb(update.effective_user.id))
     if ADMIN_ID:
@@ -705,16 +718,16 @@ async def step_therapy_view(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     view = "" if t == SKIP_VIEW_BTN else t
     data, user = context.user_data, update.effective_user
     uid, uname = str(user.id), (f"@{user.username}" if user.username else "ندارد")
-    async with get_db() as client:
-        await upsert_new_clinic(client, data)
-        res = await client.execute(
-            "INSERT INTO therapists (full_name, license_number, clinic_name, clinic_address, clinic_phone, neighborhood, therapy_domain, approach, bio, therapy_view, owner_user_id, owner_username, status) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
-            [data.get("name"), data.get("license_number"), data.get("clinic_name"), data.get("clinic_address", "ثبت نشده"),
-             data.get("clinic_phone", "ثبت نشده"), data.get("neighborhood"), data.get("therapy_domain"), data.get("approach"),
-             data.get("bio", ""), view, uid, uname],
-        )
-        tid = res.last_insert_rowid or 1
+    client = await get_db()
+    await upsert_new_clinic(client, data)
+    res = await client.execute(
+        "INSERT INTO therapists (full_name, license_number, clinic_name, clinic_address, clinic_phone, neighborhood, therapy_domain, approach, bio, therapy_view, owner_user_id, owner_username, status) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
+        [data.get("name"), data.get("license_number"), data.get("clinic_name"), data.get("clinic_address", "ثبت نشده"),
+         data.get("clinic_phone", "ثبت نشده"), data.get("neighborhood"), data.get("therapy_domain"), data.get("approach"),
+         data.get("bio", ""), view, uid, uname],
+    )
+    tid = res.last_insert_rowid or 1
     await track_step(user.id, "تکمیل‌شده", role="درمانگر", status="completed")
     await update.message.reply_text("✅ <b>پروفایل شما ثبت شد!</b> پس از بررسی کد نظام منتشر خواهد شد و لینک اختصاصی برایتان ارسال می‌شود 🌱", parse_mode=ParseMode.HTML, reply_markup=start_kb(user.id))
     if ADMIN_ID:
@@ -735,8 +748,8 @@ async def step_therapy_view(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 async def admin_list_therapists(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
         return
-    async with get_db() as client:
-        rs = await client.execute("SELECT id, full_name, license_number, owner_username FROM therapists ORDER BY id DESC LIMIT 30")
+    client = await get_db()
+    rs = await client.execute("SELECT id, full_name, license_number, owner_username FROM therapists ORDER BY id DESC LIMIT 30")
     if not rs.rows:
         return await update.message.reply_text("هنوز درمانگری ثبت نشده است.")
     btns = [[InlineKeyboardButton(f"✏️ {r[1]} (نظام: {r[2]}{f' | {r[3]}' if r[3] and r[3]!='ندارد' else ''})", callback_data=f"editth_menu_{r[0]}")] for r in rs.rows]
@@ -748,17 +761,16 @@ async def cb_edit_therapist(update: Update, context: ContextTypes.DEFAULT_TYPE):
     parts = q.data.split("_")
     action, tid = parts[1], parts[-1]
     is_admin = update.effective_user.id == ADMIN_ID
+    client = await get_db()
 
     if action == "delconfirm" and is_admin:
-        async with get_db() as client:
-            await client.execute("DELETE FROM therapists WHERE id = ?", [tid])
+        await client.execute("DELETE FROM therapists WHERE id = ?", [tid])
         return await q.edit_message_text(f"🗑 <b>پروفایل (#{tid}) حذف شد.</b>", parse_mode=ParseMode.HTML)
 
-    async with get_db() as client:
-        rs = await client.execute(
-            "SELECT full_name, license_number, clinic_name, clinic_address, clinic_phone, neighborhood, therapy_domain, approach, bio, therapy_view, extra_locations, owner_user_id, owner_username FROM therapists WHERE id = ?",
-            [tid],
-        )
+    rs = await client.execute(
+        "SELECT full_name, license_number, clinic_name, clinic_address, clinic_phone, neighborhood, therapy_domain, approach, bio, therapy_view, extra_locations, owner_user_id, owner_username FROM therapists WHERE id = ?",
+        [tid],
+    )
     if not rs.rows:
         return await q.message.reply_text("⚠️ پروفایل یافت نشد.")
     r = rs.rows[0]
@@ -770,8 +782,7 @@ async def cb_edit_therapist(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return await q.edit_message_text(f"⚠️ پروفایل <b>{esc(r[0])}</b> (#{tid}) حذف شود؟", parse_mode=ParseMode.HTML, reply_markup=kb)
 
     if action == "shareclaim" and is_admin:
-        bot_me = await context.bot.get_me()
-        claim_link = f"https://t.me/{bot_me.username}?start=claim_{tid}"
+        claim_link = f"https://t.me/{await get_bot_username(context.bot)}?start=claim_{tid}"
         invite_text = (
             f"سلام {r[0]} گرامی، وقت بخیر 🌿\n\n"
             "برای اینکه خودتان بتوانید اطلاعات پروفایلتان (از جمله بخش «من و اتاق درمان» و افزودن کلینیک دوم) را در ربات «سروش» مدیریت و ویرایش کنید، "
@@ -824,12 +835,12 @@ async def save_edited_field(update: Update, context: ContextTypes.DEFAULT_TYPE):
     val = (update.message.text or "").strip()
     if not val or val in (BACK_BTN, PREV_BTN):
         return
-    async with get_db() as client:
-        if field == "extra_locations":
-            rs = await client.execute("SELECT extra_locations FROM therapists WHERE id = ?", [tid])
-            old = rs.rows[0][0] if (rs.rows and rs.rows[0][0]) else ""
-            val = f"{old}\n• {val}".strip() if old else f"• {val}"
-        await client.execute(f"UPDATE therapists SET {field} = ? WHERE id = ?", [val, tid])
+    client = await get_db()
+    if field == "extra_locations":
+        rs = await client.execute("SELECT extra_locations FROM therapists WHERE id = ?", [tid])
+        old = rs.rows[0][0] if (rs.rows and rs.rows[0][0]) else ""
+        val = f"{old}\n• {val}".strip() if old else f"• {val}"
+    await client.execute(f"UPDATE therapists SET {field} = ? WHERE id = ?", [val, tid])
     await update.message.reply_text("✅ تغییرات ذخیره و در جستجوها به‌روز شد.", reply_markup=start_kb(update.effective_user.id))
 
 # ---------------------------------------------------------
@@ -889,23 +900,23 @@ async def perform_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 async def send_search_page(target_msg, context: ContextTypes.DEFAULT_TYPE, col: str | None, q_str: str | None, page: int = 0) -> int:
     offset = page * PAGE_SIZE
-    async with get_db() as client:
-        if not q_str:
-            exp_rs = await client.execute("SELECT id, therapist_name, experience_text, voice_file_id FROM experiences WHERE status='approved' ORDER BY id DESC LIMIT ? OFFSET ?", [PAGE_SIZE, offset])
-            th_rs = await client.execute("SELECT id, full_name, bio, license_number FROM therapists WHERE status='approved' ORDER BY id DESC LIMIT ? OFFSET ?", [PAGE_SIZE + 1, offset])
-        elif col == "combo":
-            dom, nb = q_str.split("||", 1)
-            exp_rs = await client.execute("SELECT id, therapist_name, experience_text, voice_file_id FROM experiences WHERE status='approved' AND therapy_domain LIKE ? AND neighborhood LIKE ? ORDER BY id DESC LIMIT ? OFFSET ?", [f"%{dom}%", f"%{nb}%", PAGE_SIZE, offset])
-            th_rs = await client.execute("SELECT id, full_name, bio, license_number FROM therapists WHERE status='approved' AND therapy_domain LIKE ? AND neighborhood LIKE ? ORDER BY id DESC LIMIT ? OFFSET ?", [f"%{dom}%", f"%{nb}%", PAGE_SIZE + 1, offset])
-        elif col and col != "all":
-            q, th_col = f"%{q_str}%", ("full_name" if col == "therapist_name" else col)
-            exp_rs = await client.execute(f"SELECT id, therapist_name, experience_text, voice_file_id FROM experiences WHERE status='approved' AND {col} LIKE ? ORDER BY id DESC LIMIT ? OFFSET ?", [q, PAGE_SIZE, offset])
-            cond = "(clinic_name LIKE ? OR extra_locations LIKE ?)" if th_col == "clinic_name" else f"{th_col} LIKE ?"
-            th_rs = await client.execute(f"SELECT id, full_name, bio, license_number FROM therapists WHERE status='approved' AND {cond} ORDER BY id DESC LIMIT ? OFFSET ?", [q, q, PAGE_SIZE + 1, offset] if th_col == "clinic_name" else [q, PAGE_SIZE + 1, offset])
-        else:
-            q = f"%{q_str}%"
-            exp_rs = await client.execute("SELECT id, therapist_name, experience_text, voice_file_id FROM experiences WHERE status='approved' AND (therapist_name LIKE ? OR clinic_name LIKE ? OR neighborhood LIKE ? OR therapy_domain LIKE ? OR approach LIKE ?) ORDER BY id DESC LIMIT ? OFFSET ?", [q]*5 + [PAGE_SIZE, offset])
-            th_rs = await client.execute("SELECT id, full_name, bio, license_number FROM therapists WHERE status='approved' AND (full_name LIKE ? OR clinic_name LIKE ? OR extra_locations LIKE ? OR neighborhood LIKE ? OR therapy_domain LIKE ? OR approach LIKE ?) ORDER BY id DESC LIMIT ? OFFSET ?", [q]*6 + [PAGE_SIZE + 1, offset])
+    client = await get_db()
+    if not q_str:
+        exp_rs = await client.execute("SELECT id, therapist_name, experience_text, voice_file_id FROM experiences WHERE status='approved' ORDER BY id DESC LIMIT ? OFFSET ?", [PAGE_SIZE, offset])
+        th_rs = await client.execute("SELECT id, full_name, bio, license_number FROM therapists WHERE status='approved' ORDER BY id DESC LIMIT ? OFFSET ?", [PAGE_SIZE + 1, offset])
+    elif col == "combo":
+        dom, nb = q_str.split("||", 1)
+        exp_rs = await client.execute("SELECT id, therapist_name, experience_text, voice_file_id FROM experiences WHERE status='approved' AND therapy_domain LIKE ? AND neighborhood LIKE ? ORDER BY id DESC LIMIT ? OFFSET ?", [f"%{dom}%", f"%{nb}%", PAGE_SIZE, offset])
+        th_rs = await client.execute("SELECT id, full_name, bio, license_number FROM therapists WHERE status='approved' AND therapy_domain LIKE ? AND neighborhood LIKE ? ORDER BY id DESC LIMIT ? OFFSET ?", [f"%{dom}%", f"%{nb}%", PAGE_SIZE + 1, offset])
+    elif col and col != "all":
+        q, th_col = f"%{q_str}%", ("full_name" if col == "therapist_name" else col)
+        exp_rs = await client.execute(f"SELECT id, therapist_name, experience_text, voice_file_id FROM experiences WHERE status='approved' AND {col} LIKE ? ORDER BY id DESC LIMIT ? OFFSET ?", [q, PAGE_SIZE, offset])
+        cond = "(clinic_name LIKE ? OR extra_locations LIKE ?)" if th_col == "clinic_name" else f"{th_col} LIKE ?"
+        th_rs = await client.execute(f"SELECT id, full_name, bio, license_number FROM therapists WHERE status='approved' AND {cond} ORDER BY id DESC LIMIT ? OFFSET ?", [q, q, PAGE_SIZE + 1, offset] if th_col == "clinic_name" else [q, PAGE_SIZE + 1, offset])
+    else:
+        q = f"%{q_str}%"
+        exp_rs = await client.execute("SELECT id, therapist_name, experience_text, voice_file_id FROM experiences WHERE status='approved' AND (therapist_name LIKE ? OR clinic_name LIKE ? OR neighborhood LIKE ? OR therapy_domain LIKE ? OR approach LIKE ?) ORDER BY id DESC LIMIT ? OFFSET ?", [q]*5 + [PAGE_SIZE, offset])
+        th_rs = await client.execute("SELECT id, full_name, bio, license_number FROM therapists WHERE status='approved' AND (full_name LIKE ? OR clinic_name LIKE ? OR extra_locations LIKE ? OR neighborhood LIKE ? OR therapy_domain LIKE ? OR approach LIKE ?) ORDER BY id DESC LIMIT ? OFFSET ?", [q]*6 + [PAGE_SIZE + 1, offset])
 
     has_more = len(th_rs.rows) > PAGE_SIZE
     seen, th_rows = set(), []
@@ -950,17 +961,16 @@ async def cb_detail(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await q.answer()
     _, kind, item_id = q.data.split("_")
     if kind == "th":
-        bot_me = await context.bot.get_me()
-        txt, kb = await build_therapist_detail_payload(bot_me.username, item_id)
+        txt, kb = await build_therapist_detail_payload(await get_bot_username(context.bot), item_id)
         if not txt: return
         return await q.edit_message_text(text=txt, parse_mode=ParseMode.HTML, reply_markup=kb)
 
-    async with get_db() as client:
-        rs = await client.execute(
-            "SELECT e.therapist_name, e.clinic_name, COALESCE(NULLIF(e.clinic_address,'ثبت نشده'), c.address, 'ثبت نشده'), "
-            "COALESCE(NULLIF(e.clinic_phone,'ثبت نشده'), c.phone, 'ثبت نشده'), e.neighborhood, e.therapy_domain, e.approach, e.experience_text "
-            "FROM experiences e LEFT JOIN clinics c ON e.clinic_name = c.name WHERE e.id = ?", [item_id]
-        )
+    client = await get_db()
+    rs = await client.execute(
+        "SELECT e.therapist_name, e.clinic_name, COALESCE(NULLIF(e.clinic_address,'ثبت نشده'), c.address, 'ثبت نشده'), "
+        "COALESCE(NULLIF(e.clinic_phone,'ثبت نشده'), c.phone, 'ثبت نشده'), e.neighborhood, e.therapy_domain, e.approach, e.experience_text "
+        "FROM experiences e LEFT JOIN clinics c ON e.clinic_name = c.name WHERE e.id = ?", [item_id]
+    )
     if not rs.rows: return
     r = rs.rows[0]
     txt = f"👤 <b>درمانگر:</b> {esc(r[0])}\n🏥 <b>کلینیک:</b> {esc(r[1])} (📍 {esc(r[4])})\n🗺 <b>آدرس:</b> {esc(r[2])}\n☎️ <code>{esc(r[3])}</code>\n🎯 {esc(r[5])}\n🧠 {esc(r[6])}\n💬 {esc(r[7])}"
@@ -972,11 +982,11 @@ async def cb_therapist_exps(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     tid = q.data.split("_")[1]
-    async with get_db() as client:
-        tr = await client.execute("SELECT full_name FROM therapists WHERE id = ?", [tid])
-        if not tr.rows: return
-        tname = tr.rows[0][0]
-        rs = await client.execute("SELECT experience_text, voice_file_id FROM experiences WHERE status='approved' AND therapist_name LIKE ? ORDER BY id DESC LIMIT 10", [f"%{tname}%"])
+    client = await get_db()
+    tr = await client.execute("SELECT full_name FROM therapists WHERE id = ?", [tid])
+    if not tr.rows: return
+    tname = tr.rows[0][0]
+    rs = await client.execute("SELECT experience_text, voice_file_id FROM experiences WHERE status='approved' AND therapist_name LIKE ? ORDER BY id DESC LIMIT 10", [f"%{tname}%"])
     if not rs.rows:
         return await q.message.reply_text("هنوز تجربه‌ای برای این درمانگر ثبت نشده است.")
     await q.message.reply_text(f"💬 <b>تجربه‌های مراجعان از {esc(tname)}:</b>", parse_mode=ParseMode.HTML)
@@ -1001,9 +1011,9 @@ async def cb_report_issue(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ---------------------------------------------------------
 async def admin_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID: return
-    async with get_db() as client:
-        exps = (await client.execute("SELECT id, therapist_name, clinic_name, neighborhood, therapy_domain, approach, experience_text, voice_file_id FROM experiences WHERE status='pending'")).rows
-        ths = (await client.execute("SELECT id, full_name, license_number, clinic_name, neighborhood, therapy_domain, approach, bio, therapy_view, owner_user_id, owner_username FROM therapists WHERE status='pending'")).rows
+    client = await get_db()
+    exps = (await client.execute("SELECT id, therapist_name, clinic_name, neighborhood, therapy_domain, approach, experience_text, voice_file_id FROM experiences WHERE status='pending'")).rows
+    ths = (await client.execute("SELECT id, full_name, license_number, clinic_name, neighborhood, therapy_domain, approach, bio, therapy_view, owner_user_id, owner_username FROM therapists WHERE status='pending'")).rows
     if not exps and not ths:
         return await update.message.reply_text("🎉 هیچ موردی در صف انتظار نیست!", reply_markup=start_kb(ADMIN_ID))
     for i in exps:
@@ -1025,20 +1035,19 @@ async def cb_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     table = "experiences" if kind == "exp" else "therapists"
     status = "approved" if action == "approve" else "rejected"
     owner_uid, full_name = None, ""
-    async with get_db() as client:
-        if status == "approved":
-            rs = await client.execute(f"SELECT clinic_name FROM {table} WHERE id = ?", [iid])
-            if rs.rows and rs.rows[0][0]:
-                await client.execute("UPDATE clinics SET status='approved' WHERE name=?", [rs.rows[0][0]])
-        await client.execute(f"UPDATE {table} SET status=? WHERE id=?", [status, iid])
-        if kind == "th" and status == "approved":
-            tr = await client.execute("SELECT owner_user_id, full_name FROM therapists WHERE id = ?", [iid])
-            if tr.rows:
-                owner_uid, full_name = tr.rows[0][0], tr.rows[0][1]
+    client = await get_db()
+    if status == "approved":
+        rs = await client.execute(f"SELECT clinic_name FROM {table} WHERE id = ?", [iid])
+        if rs.rows and rs.rows[0][0]:
+            await client.execute("UPDATE clinics SET status='approved' WHERE name=?", [rs.rows[0][0]])
+    await client.execute(f"UPDATE {table} SET status=? WHERE id=?", [status, iid])
+    if kind == "th" and status == "approved":
+        tr = await client.execute("SELECT owner_user_id, full_name FROM therapists WHERE id = ?", [iid])
+        if tr.rows:
+            owner_uid, full_name = tr.rows[0][0], tr.rows[0][1]
 
     if kind == "th" and status == "approved" and owner_uid:
-        bot_me = await context.bot.get_me()
-        share_link = f"https://t.me/{bot_me.username}?start=th_{iid}"
+        share_link = f"https://t.me/{await get_bot_username(context.bot)}?start=th_{iid}"
         try:
             await context.bot.send_message(
                 int(owner_uid),
@@ -1057,11 +1066,11 @@ async def cb_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def show_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID: return
-    async with get_db() as client:
-        tot = (await client.execute("SELECT COUNT(*) FROM user_journey")).rows[0][0]
-        comp = (await client.execute("SELECT COUNT(*) FROM user_journey WHERE status='completed'")).rows[0][0]
-        steps = (await client.execute("SELECT last_step, COUNT(*) FROM user_journey WHERE status='in_progress' GROUP BY last_step ORDER BY COUNT(*) DESC")).rows
-        reasons = (await client.execute("SELECT drop_reason, COUNT(*) FROM user_journey WHERE drop_reason IS NOT NULL GROUP BY drop_reason ORDER BY COUNT(*) DESC")).rows
+    client = await get_db()
+    tot = (await client.execute("SELECT COUNT(*) FROM user_journey")).rows[0][0]
+    comp = (await client.execute("SELECT COUNT(*) FROM user_journey WHERE status='completed'")).rows[0][0]
+    steps = (await client.execute("SELECT last_step, COUNT(*) FROM user_journey WHERE status='in_progress' GROUP BY last_step ORDER BY COUNT(*) DESC")).rows
+    reasons = (await client.execute("SELECT drop_reason, COUNT(*) FROM user_journey WHERE drop_reason IS NOT NULL GROUP BY drop_reason ORDER BY COUNT(*) DESC")).rows
     lines = [f"📈 <b>آمار ریزش و بازخوردها</b>\n👥 شروع‌کنندگان: {tot} | ✅ تکمیل: {comp} | ⏸ رهاشده: {tot-comp}\n\n📍 <b>مراحل توقف:</b>"]
     lines += [f"• {esc(s)}: <b>{c} نفر</b>" for s, c in steps] or ["• موردی نیست."]
     lines.append("\n💬 <b>علت‌های اعلام‌شده:</b>")
@@ -1071,8 +1080,8 @@ async def show_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def export_backup(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID: return
     stamp = datetime.now().strftime("%Y%m%d_%H%M")
-    async with get_db() as client:
-        data = {t: [list(r) for r in (await client.execute(f"SELECT * FROM {t} ORDER BY id ASC")).rows] for t in ("experiences", "therapists", "clinics", "approaches")}
+    client = await get_db()
+    data = {t: [list(r) for r in (await client.execute(f"SELECT * FROM {t} ORDER BY id ASC")).rows] for t in ("experiences", "therapists", "clinics", "approaches")}
     data["exported_at"] = datetime.now(timezone.utc).isoformat()
     bio_json = io.BytesIO(json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
     bio_json.name = f"soroush_backup_{stamp}.json"
@@ -1092,16 +1101,15 @@ async def auto_followup_worker(bot):
     while True:
         try:
             cutoff = int(datetime.now(timezone.utc).timestamp()) - 3600
-            async with get_db() as client:
-                stale = (await client.execute("SELECT user_id, last_step FROM user_journey WHERE status='in_progress' AND followup_sent=0 AND updated_at<=?", [cutoff])).rows
+            client = await get_db()
+            stale = (await client.execute("SELECT user_id, last_step FROM user_journey WHERE status='in_progress' AND followup_sent=0 AND updated_at<=?", [cutoff])).rows
             kb = InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=key)] for key, label in DROP_REASONS.items()])
             for uid, step in stale:
                 try:
                     await bot.send_message(uid, f"سلام 🌱\nفرآیند ثبت اطلاعات شما در مرحله «{step}» نیمه‌کاره ماند.\nاگر گیر کردید مستقیم به {SUPPORT_ID} پیام دهید یا علت را انتخاب کنید (ناشناس):", reply_markup=kb)
                 except Exception:
                     pass
-                async with get_db() as client:
-                    await client.execute("UPDATE user_journey SET followup_sent=1 WHERE user_id=?", [uid])
+                await client.execute("UPDATE user_journey SET followup_sent=1 WHERE user_id=?", [uid])
         except Exception as e:
             logger.error(f"followup worker error: {e}")
         await asyncio.sleep(900)
@@ -1110,14 +1118,15 @@ async def cb_drop_feedback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer("سپاس 🌱")
     reason = DROP_REASONS.get(q.data, "نامشخص")
-    async with get_db() as client:
-        await client.execute("UPDATE user_journey SET drop_reason=? WHERE user_id=?", [reason, q.from_user.id])
+    client = await get_db()
+    await client.execute("UPDATE user_journey SET drop_reason=? WHERE user_id=?", [reason, q.from_user.id])
     await q.edit_message_text(f"✅ بازخورد شما («{reason}») ناشناس ثبت شد.\nبرای حل سریع مشکل به {SUPPORT_ID} پیام دهید یا /start بزنید 💚")
 
 # ---------------------------------------------------------
 # ۸. اجرای هم‌زمان وب‌سرور و Webhook تلگرام
 # ---------------------------------------------------------
 async def run_bot_and_server():
+    global BOT_USERNAME
     await init_db()
     if not BOT_TOKEN:
         return logger.error("BOT_TOKEN is missing!")
@@ -1192,9 +1201,10 @@ async def run_bot_and_server():
 
     await application.initialize()
     await application.start()
+    BOT_USERNAME = (await application.bot.get_me()).username
     await application.bot.set_webhook(url=f"{RENDER_EXTERNAL_URL.rstrip('/')}{webhook_path}")
     asyncio.create_task(auto_followup_worker(application.bot))
-    logger.info("Soroush Bot webhook set and ready!")
+    logger.info(f"Soroush Bot (@{BOT_USERNAME}) webhook set and ready!")
     await asyncio.Event().wait()
 
 if __name__ == "__main__":
