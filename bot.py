@@ -40,6 +40,13 @@ PREV_BTN = "⬅️ مرحله قبل"
 SKIP_VIEW_BTN = "⏭ فعلاً رد کردن (بعداً اضافه می‌کنم)"
 ADMIN_EDIT_TH_BTN = "✏️ ویرایش درمانگران"
 
+MENU_BUTTONS = {
+    BACK_BTN, PREV_BTN, SKIP_VIEW_BTN, ADMIN_EDIT_TH_BTN,
+    "👤 من مراجع هستم", "🩺 من درمانگر هستم", "🧭 راهنمای انتخاب آگاهانه درمانگر",
+    "📊 پنل مدیریت و تاییدها", "📈 آمار ریزش و بازخوردها", "📥 دریافت فایل پشتیبان (Backup)",
+    "🔍 جستجوی درمانگر", "✍️ ثبت تجربه (متنی یا صوتی)", "📝 ثبت اطلاعات و پروفایل درمانگر",
+}
+
 NEIGHBORHOODS = [
     "بلوار سجاد", "وکیل‌آباد", "احمدآباد", "فلسطین و ملک‌آباد",
     "هاشمیه", "کوهسنگی", "معلم و دانشجو", "قاسم‌آباد و الهیه", "سایر مناطق مشهد",
@@ -743,7 +750,7 @@ async def step_therapy_view(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     return ConversationHandler.END
 
 # ---------------------------------------------------------
-# ۵. ویرایش، حذف و ارسال لینک اتصال یک‌کلیکه درمانگران
+# ۵. ویرایش، حذف، پاک کردن مکان‌های دیگر و ارسال لینک اتصال یک‌کلیکه درمانگران
 # ---------------------------------------------------------
 async def admin_list_therapists(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
@@ -804,6 +811,10 @@ async def cb_edit_therapist(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data.update({"editing_th_id": tid, "editing_th_field": "extra_locations"})
         return await q.message.reply_text("➕ اطلاعات <b>کلینیک/مطب دوم</b> را بنویسید (نام - آدرس - تلفن):", parse_mode=ParseMode.HTML)
 
+    if action == "clearloc":
+        await client.execute("UPDATE therapists SET extra_locations = '' WHERE id = ?", [tid])
+        return await q.message.reply_text("🗑 سایر محل‌های فعالیت پاک شد. حالا می‌توانید دوباره با «➕ افزودن کلینیک/مطب دوم» اطلاعات درست را وارد کنید.")
+
     if action == "field":
         col = "_".join(parts[2:-1])
         context.user_data.update({"editing_th_id": tid, "editing_th_field": col})
@@ -815,7 +826,10 @@ async def cb_edit_therapist(update: Update, context: ContextTypes.DEFAULT_TYPE):
     btns = [
         [InlineKeyboardButton("👤 نام", callback_data=f"editth_field_full_name_{tid}"), InlineKeyboardButton("🪪 کد نظام", callback_data=f"editth_field_license_number_{tid}")],
         [InlineKeyboardButton("🏥 آدرس", callback_data=f"editth_field_clinic_address_{tid}"), InlineKeyboardButton("☎️ تلفن", callback_data=f"editth_field_clinic_phone_{tid}")],
-        [InlineKeyboardButton("➕ افزودن کلینیک/مطب دوم", callback_data=f"editth_addloc_{tid}")],
+        [
+            InlineKeyboardButton("➕ افزودن کلینیک/مطب دوم", callback_data=f"editth_addloc_{tid}"),
+            InlineKeyboardButton("🗑 پاک کردن مکان‌های دیگر", callback_data=f"editth_clearloc_{tid}"),
+        ],
         [InlineKeyboardButton("🎯 حوزه‌ها", callback_data=f"editth_field_therapy_domain_{tid}"), InlineKeyboardButton("🧠 رویکردها", callback_data=f"editth_field_approach_{tid}")],
         [InlineKeyboardButton("📋 معرفی و سوابق", callback_data=f"editth_field_bio_{tid}"), InlineKeyboardButton("🛋 من و اتاق درمان", callback_data=f"editth_field_therapy_view_{tid}")],
     ]
@@ -833,7 +847,7 @@ async def save_edited_field(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not tid or not field:
         return
     val = (update.message.text or "").strip()
-    if not val or val in (BACK_BTN, PREV_BTN):
+    if not val or val in MENU_BUTTONS:
         return
     client = await get_db()
     if field == "extra_locations":
